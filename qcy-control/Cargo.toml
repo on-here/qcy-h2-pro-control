@@ -1,0 +1,27 @@
+[package]
+name = "qcy-control"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "qcy-control"
+path = "src/main.rs"
+
+[dependencies]
+btleplug = "0.13.6"
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+futures = "0.3.34"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tray-icon = "0.28.0"
+uuid = "1"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+winreg = "0.56.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

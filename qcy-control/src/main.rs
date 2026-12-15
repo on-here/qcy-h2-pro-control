@@ -1,0 +1,811 @@
+//! QCY Control: ventana chica pegada a la bandeja para el QCY H2 Pro.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod ble;
+mod config;
+mod icon;
+mod native;
+mod proto;
+mod volume;
+mod winpos;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
+use std::sync::mpsc::{self, Receiver, Sender as MsgSender};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+use ble::{Command, Snapshot};
+use config::Config;
+
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 159, 28);
+const BG: egui::Color32 = egui::Color32::from_rgb(14, 15, 18);
+const CARD: egui::Color32 = egui::Color32::from_rgb(24, 25, 30);
+const TEXT_DIM: egui::Color32 = egui::Color32::from_rgb(150, 152, 160);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(236, 238, 242);
+const WIDTH: f32 = 344.0;
+const HEIGHT: f32 = 640.0;
+const MARGIN: i8 = 16;
+const TITLE: &str = "QCY Control";
+
+type Sender = tokio::sync::mpsc::UnboundedSender<Command>;
+type Position = Arc<Mutex<Option<(i32, i32)>>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Main,
+    Eq,
+}
+
+struct App {
+    config: Arc<Mutex<Config>>,
+    shared: ble::Shared,
+    tx: Sender,
+    tray: TrayIcon,
+    pos: Position,
+    last_battery: Option<u8>,
+    placed: bool,
+    start_minimized: bool,
+    /// eframe muestra la ventana al pintar el primer cuadro; la volvemos a ocultar
+    /// durante este rato si la app arranco minimizada.
+    hide_guard: Option<Instant>,
+    last_eq_send: Instant,
+    screen: Screen,
+    startup_shown: bool,
+    startup_item: CheckMenuItem,
+}
+
+fn show_at_saved(pos: &Position) {
+    let saved = pos.lock().ok().and_then(|p| *p);
+    let (x, y) = saved.unwrap_or_else(|| winpos::default_pos(WIDTH, HEIGHT));
+    native::show_at(TITLE, x, y);
+}
+
+enum TrayMsg {
+    Menu(MenuId),
+    Tray(TrayIconEvent),
+}
+
+fn spawn_tray_thread(
+    pos: Position,
+    tx: Sender,
+    show_id: MenuId,
+    quit_id: MenuId,
+    startup_id: MenuId,
+    config: Arc<Mutex<Config>>,
+) {
+    // Sin sondeo: los eventos llegan por un canal y el hilo duerme hasta que hay uno.
+    let (event_tx, event_rx): (MsgSender<TrayMsg>, Receiver<TrayMsg>) = mpsc::channel();
+    let menu_tx = event_tx.clone();
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
+        let _ = menu_tx.send(TrayMsg::Menu(event.id));
+    })));
+    let tray_tx = event_tx;
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        let _ = tray_tx.send(TrayMsg::Tray(event));
+    }));
+
+    std::thread::spawn(move || {
+        while let Ok(msg) = event_rx.recv() {
+            match msg {
+                TrayMsg::Menu(id) => {
+                    if id == quit_id {
+                        let _ = tx.send(Command::Quit);
+                        native::hide(TITLE);
+                        std::process::exit(0);
+                    } else if id == show_id {
+                        show_at_saved(&pos);
+                    } else if id == startup_id {
+                        let mut startup = false;
+                        if let Ok(mut cfg) = config.lock() {
+                            cfg.start_with_windows = !cfg.start_with_windows;
+                            startup = cfg.start_with_windows;
+                            cfg.save();
+                        }
+                        let _ = config::set_startup(startup);
+                    }
+                }
+                TrayMsg::Tray(event) => {
+                    let clicked = matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    );
+                    if clicked {
+                        if native::is_visible(TITLE) {
+                            native::hide(TITLE);
+                        } else {
+                            show_at_saved(&pos);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+impl App {
+    fn new(start_minimized: bool, start_screen: Screen, ctx: egui::Context) -> Self {
+        // El motor BLE avisa cuando cambia algo para redibujar solo en ese momento.
+        ble::set_wake(move || ctx.request_repaint());
+        let mut config = Config::load();
+        config.normalize();
+        let config = Arc::new(Mutex::new(config));
+        let shared = ble::new_shared();
+        let tx = if std::env::var("QCY_NO_BLE").is_ok() {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            tx
+        } else {
+            ble::spawn(shared.clone(), config.clone())
+        };
+
+        let show_item = MenuItem::new("Abrir QCY Control", true, None);
+        let startup_now = config.lock().map(|c| c.start_with_windows).unwrap_or(false);
+        let startup_item = CheckMenuItem::new("Iniciar con Windows", true, startup_now, None);
+        let quit_item = MenuItem::new("Salir", true, None);
+        let menu = Menu::new();
+        let _ = menu.append(&show_item);
+        let _ = menu.append(&startup_item);
+        let _ = menu.append(&quit_item);
+        let tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("QCY H2 Pro")
+            .with_icon(icon::battery_icon(None))
+            .build()
+            .expect("no pude crear el icono de bandeja");
+
+        let saved_pos = config
+            .lock()
+            .ok()
+            .and_then(|c| c.window_x.zip(c.window_y));
+        let pos: Position = Arc::new(Mutex::new(saved_pos));
+        spawn_tray_thread(
+            pos.clone(),
+            tx.clone(),
+            show_item.id().clone(),
+            quit_item.id().clone(),
+            startup_item.id().clone(),
+            config.clone(),
+        );
+
+        App {
+            config,
+            shared,
+            tx,
+            tray,
+            pos,
+            last_battery: None,
+            placed: false,
+            start_minimized,
+            hide_guard: start_minimized.then(|| Instant::now() + Duration::from_millis(600)),
+            last_eq_send: Instant::now() - Duration::from_secs(1),
+            screen: start_screen,
+            startup_shown: startup_now,
+            startup_item,
+        }
+    }
+
+    fn refresh_tray(&mut self, battery: Option<u8>) {
+        let _ = self.tray.set_icon(Some(icon::battery_icon(battery)));
+        let text = match battery {
+            Some(value) => format!("QCY H2 Pro - {value}%"),
+            None => "QCY H2 Pro".to_string(),
+        };
+        let _ = self.tray.set_tooltip(Some(text));
+    }
+
+    fn save(&self) {
+        if let Ok(cfg) = self.config.lock() {
+            cfg.save();
+        }
+    }
+
+    fn send(&self, command: Command) {
+        let _ = self.tx.send(command);
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(until) = self.hide_guard {
+            if Instant::now() < until {
+                if native::is_visible(TITLE) {
+                    native::hide(TITLE);
+                }
+                ctx.request_repaint_after(Duration::from_millis(80));
+                return;
+            }
+            self.hide_guard = None;
+        }
+        if !self.placed {
+            self.placed = true;
+            if self.start_minimized {
+                native::hide(TITLE);
+            } else {
+                let (x, y) = winpos::default_pos(WIDTH, HEIGHT);
+                native::show_at(TITLE, x, y);
+            }
+        }
+
+        let startup_now = self.config.lock().map(|c| c.start_with_windows).unwrap_or(false);
+        if startup_now != self.startup_shown {
+            self.startup_shown = startup_now;
+            self.startup_item.set_checked(startup_now);
+        }
+
+        let snapshot = ble::read(&self.shared);
+        if snapshot.battery != self.last_battery {
+            self.last_battery = snapshot.battery;
+            self.refresh_tray(snapshot.battery);
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            native::hide(TITLE);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            native::hide(TITLE);
+        }
+
+        if !native::is_visible(TITLE) {
+            // Oculto: no se redibuja ni se despierta la CPU; el BLE avisa cuando hay cambios.
+            return;
+        }
+        self.draw(ctx, &snapshot);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(MARGIN)))
+            .show(ctx, |ui| {
+                self.header(ui, snapshot);
+                ui.add_space(10.0);
+                match self.screen {
+                    Screen::Main => {
+                        self.game_mode(ui, snapshot);
+                        ui.add_space(8.0);
+                        self.bass_mode(ui, snapshot);
+                        ui.add_space(8.0);
+                        self.volume(ui, snapshot);
+                        ui.add_space(8.0);
+                        self.balance(ui, snapshot);
+                        ui.add_space(8.0);
+                        self.eq_summary(ui, snapshot);
+                        ui.add_space(10.0);
+                        self.footer(ui);
+                    }
+                    Screen::Eq => self.eq_editor(ui, snapshot),
+                }
+            });
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        let header = ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(
+                        snapshot.name.clone().unwrap_or_else(|| "QCY H2 Pro".into()),
+                    )
+                    .size(17.0)
+                    .color(TEXT)
+                    .strong(),
+                );
+                ui.horizontal(|ui| {
+                    let (dot, text) = if snapshot.connected {
+                        (egui::Color32::from_rgb(80, 200, 120), snapshot.status.clone())
+                    } else {
+                        (TEXT_DIM, snapshot.status.clone())
+                    };
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.5, dot);
+                    ui.label(egui::RichText::new(text).size(12.0).color(TEXT_DIM));
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let close = ui.add(
+                    egui::Button::new(egui::RichText::new("✕").size(13.0).color(TEXT_DIM))
+                        .frame(false)
+                        .min_size(egui::vec2(20.0, 20.0)),
+                );
+                if close.clicked() {
+                    native::hide(TITLE);
+                }
+                ui.add_space(6.0);
+                let battery = snapshot
+                    .battery
+                    .map(|b| format!("{b}%"))
+                    .unwrap_or_else(|| "--".into());
+                ui.label(egui::RichText::new(battery).size(19.0).color(ACCENT).strong());
+            });
+        });
+        // Arrastrar desde la cabecera (menos la zona de cerrar y la bateria).
+        let rect = header.response.rect;
+        let drag_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 92.0, rect.bottom()));
+        let drag = ui.interact(drag_rect, ui.id().with("drag-header"), egui::Sense::click_and_drag());
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.drag_stopped() {
+            if let Some((x, y, _, _)) = native::rect(TITLE) {
+                if let Ok(mut pos) = self.pos.lock() {
+                    *pos = Some((x, y));
+                }
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.window_x = Some(x);
+                    cfg.window_y = Some(y);
+                }
+                self.save();
+            }
+        }
+        if let Some(error) = &snapshot.error {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(error)
+                    .size(11.0)
+                    .color(egui::Color32::from_rgb(255, 120, 120)),
+            );
+        }
+    }
+
+    fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(14)
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner
+    }
+
+    fn switch(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+        let label = if enabled { "ON" } else { "OFF" };
+        let fill = if enabled { ACCENT } else { egui::Color32::from_rgb(60, 62, 70) };
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .size(13.0)
+                    .color(egui::Color32::BLACK)
+                    .strong(),
+            )
+            .fill(fill)
+            .corner_radius(20)
+            .min_size(egui::vec2(64.0, 28.0)),
+        )
+    }
+
+    fn game_mode(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        Self::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Game mode").size(14.0).color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let current = snapshot.work_mode == Some(proto::WORK_MODE_GAME);
+                    if Self::switch(ui, current).clicked() {
+                        self.send(Command::GameMode(!current));
+                        if let Ok(mut cfg) = self.config.lock() {
+                            cfg.game_mode.value = !current;
+                        }
+                        self.save();
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            let mut enabled = self.config.lock().map(|c| c.game_mode.enabled).unwrap_or(false);
+            if ui
+                .checkbox(&mut enabled, egui::RichText::new("aplicar al conectar").size(11.0).color(TEXT_DIM))
+                .changed()
+            {
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.game_mode.enabled = enabled;
+                    cfg.game_mode.value = true;
+                }
+                self.save();
+            }
+        });
+    }
+
+    fn volume(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        Self::card(ui, |ui| {
+            let mut value = snapshot.volume.unwrap_or(0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Volumen").size(14.0).color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(format!("{value}%")).size(12.0).color(TEXT_DIM));
+                });
+            });
+            if ui.add(egui::Slider::new(&mut value, 0..=100).show_value(false)).changed() {
+                self.send(Command::Volume(value));
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.volume.value = value;
+                }
+                self.save();
+            }
+            let mut enabled = self.config.lock().map(|c| c.volume.enabled).unwrap_or(false);
+            if ui
+                .checkbox(&mut enabled, egui::RichText::new("fijar al conectar").size(11.0).color(TEXT_DIM))
+                .changed()
+            {
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.volume.enabled = enabled;
+                    cfg.volume.value = value;
+                }
+                self.save();
+            }
+        });
+    }
+
+    fn balance(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        Self::card(ui, |ui| {
+            let mut value = snapshot.balance.unwrap_or(50);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Balance").size(14.0).color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = if value == 50 { "centro".to_string() } else { format!("{value}") };
+                    ui.label(egui::RichText::new(text).size(12.0).color(TEXT_DIM));
+                });
+            });
+            if ui.add(egui::Slider::new(&mut value, 0..=100).show_value(false)).changed() {
+                self.send(Command::Balance(value));
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.balance.value = value;
+                }
+                self.save();
+            }
+            let mut enabled = self.config.lock().map(|c| c.balance.enabled).unwrap_or(false);
+            if ui
+                .checkbox(&mut enabled, egui::RichText::new("aplicar al conectar").size(11.0).color(TEXT_DIM))
+                .changed()
+            {
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.balance.enabled = enabled;
+                    cfg.balance.value = value;
+                }
+                self.save();
+            }
+        });
+    }
+
+    fn bass_mode(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        let current_kind = snapshot
+            .eq
+            .map(|(_, kind)| kind)
+            .unwrap_or_else(|| self.config.lock().map(|c| c.eq_kind).unwrap_or(proto::EQ_CUSTOM));
+        let bass_on = current_kind == proto::EQ_BASS_KIND;
+        Self::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Bass mode").size(14.0).color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if Self::switch(ui, bass_on).clicked() {
+                        let curve = proto::eq_curve(proto::EQ_BASS_KIND).unwrap_or([0; 10]);
+                        if bass_on {
+                            let (gains, kind) = self
+                                .config
+                                .lock()
+                                .map(|c| (c.eq_before_bass_gains.clone(), c.eq_before_bass_kind))
+                                .unwrap_or((vec![0; 10], 0x01));
+                            self.send(Command::Eq(gains.clone(), kind));
+                            if let Ok(mut cfg) = self.config.lock() {
+                                cfg.eq.value = gains;
+                                cfg.eq_kind = kind;
+                            }
+                        } else {
+                            let (gains, kind) = self
+                                .config
+                                .lock()
+                                .map(|c| (c.eq.value.clone(), c.eq_kind))
+                                .unwrap_or((vec![0; 10], proto::EQ_CUSTOM));
+                            if let Ok(mut cfg) = self.config.lock() {
+                                cfg.eq_before_bass_gains = gains;
+                                cfg.eq_before_bass_kind = kind;
+                                cfg.eq.value = curve.to_vec();
+                                cfg.eq_kind = proto::EQ_BASS_KIND;
+                            }
+                            self.send(Command::Eq(curve.to_vec(), proto::EQ_BASS_KIND));
+                        }
+                        self.save();
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            let mut enabled = self.config.lock().map(|c| c.eq.enabled).unwrap_or(false);
+            if ui
+                .checkbox(&mut enabled, egui::RichText::new("aplicar al conectar").size(11.0).color(TEXT_DIM))
+                .changed()
+            {
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.eq.enabled = enabled;
+                }
+                self.save();
+            }
+        });
+    }
+
+    fn eq_summary(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        let (kind, flat) = snapshot
+            .eq
+            .map(|(gains, kind)| (kind, gains.iter().all(|g| *g == 0)))
+            .unwrap_or_else(|| {
+                let cfg = self.config.lock().ok();
+                (
+                    cfg.as_ref().map(|c| c.eq_kind).unwrap_or(proto::EQ_CUSTOM),
+                    cfg.as_ref().map(|c| c.eq.value.iter().all(|g| *g == 0)).unwrap_or(true),
+                )
+            });
+        let label = if kind == proto::EQ_CUSTOM && flat { "Stock".to_string() } else { proto::eq_kind_name(kind) };
+        Self::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Equalizer").size(14.0).color(TEXT));
+                    ui.label(egui::RichText::new(label).size(11.0).color(TEXT_DIM));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Editar").size(12.0).color(egui::Color32::BLACK))
+                                .fill(ACCENT)
+                                .corner_radius(10)
+                                .min_size(egui::vec2(76.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        self.screen = Screen::Eq;
+                    }
+                });
+            });
+        });
+    }
+
+    fn eq_editor(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        let (current_gains, current_kind) = snapshot
+            .eq
+            .map(|(gains, kind)| (gains, kind))
+            .or_else(|| {
+                self.config.lock().ok().map(|cfg| {
+                    let source = if cfg.eq_kind == proto::EQ_CUSTOM && cfg.eq_custom.iter().any(|g| *g != 0) {
+                        &cfg.eq_custom
+                    } else {
+                        &cfg.eq.value
+                    };
+                    let mut gains = [0i8; 10];
+                    for (i, gain) in source.iter().take(10).enumerate() {
+                        gains[i] = *gain;
+                    }
+                    (gains, cfg.eq_kind)
+                })
+            })
+            .unwrap_or(([0i8; 10], proto::EQ_CUSTOM));
+
+        Self::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Equalizer").size(14.0).color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Listo").size(12.0).color(egui::Color32::BLACK))
+                                .fill(ACCENT)
+                                .corner_radius(10)
+                                .min_size(egui::vec2(64.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        self.screen = Screen::Main;
+                    }
+                    let mut enabled = self.config.lock().map(|c| c.eq.enabled).unwrap_or(false);
+                    if ui
+                        .checkbox(&mut enabled, egui::RichText::new("al conectar").size(11.0).color(TEXT_DIM))
+                        .changed()
+                    {
+                        if let Ok(mut cfg) = self.config.lock() {
+                            cfg.eq.enabled = enabled;
+                            cfg.eq.value = current_gains.to_vec();
+                            cfg.eq_kind = current_kind;
+                        }
+                        self.save();
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                // Stock: lo que trae el auricular de fabrica (plano).
+                let stock_selected = current_kind == proto::EQ_CUSTOM && current_gains.iter().all(|g| *g == 0);
+                let fill = if stock_selected { ACCENT } else { egui::Color32::from_rgb(36, 37, 44) };
+                let color = if stock_selected { egui::Color32::BLACK } else { TEXT_DIM };
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Stock").size(11.0).color(color))
+                            .fill(fill)
+                            .corner_radius(8)
+                            .min_size(egui::vec2(48.0, 24.0)),
+                    )
+                    .on_hover_text("EQ de fabrica, plano")
+                    .clicked()
+                {
+                    let flat = vec![0i8; 10];
+                    self.send(Command::Eq(flat.clone(), proto::EQ_CUSTOM));
+                    if let Ok(mut cfg) = self.config.lock() {
+                        cfg.eq.value = flat;
+                        cfg.eq_kind = proto::EQ_CUSTOM;
+                    }
+                    self.save();
+                    self.last_eq_send = Instant::now();
+                }
+                for (name, kind, curve) in proto::EQ_PRESETS.iter() {
+                    let selected = current_kind == *kind;
+                    let fill = if selected { ACCENT } else { egui::Color32::from_rgb(36, 37, 44) };
+                    let color = if selected { egui::Color32::BLACK } else { TEXT_DIM };
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(*name).size(11.0).color(color))
+                                .fill(fill)
+                                .corner_radius(8)
+                                .min_size(egui::vec2(0.0, 24.0)),
+                        )
+                        .clicked()
+                    {
+                        self.send(Command::Eq(curve.to_vec(), *kind));
+                        if let Ok(mut cfg) = self.config.lock() {
+                            cfg.eq.value = curve.to_vec();
+                            cfg.eq_kind = *kind;
+                        }
+                        self.save();
+                        self.last_eq_send = Instant::now();
+                    }
+                }
+                let custom_selected = current_kind == proto::EQ_CUSTOM && !current_gains.iter().all(|g| *g == 0);
+                let fill = if custom_selected { ACCENT } else { egui::Color32::from_rgb(36, 37, 44) };
+                let color = if custom_selected { egui::Color32::BLACK } else { TEXT_DIM };
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Custom").size(11.0).color(color))
+                            .fill(fill)
+                            .corner_radius(8)
+                            .min_size(egui::vec2(56.0, 24.0)),
+                    )
+                    .clicked()
+                {
+                    let stored = self
+                        .config
+                        .lock()
+                        .map(|cfg| cfg.eq_custom.clone())
+                        .unwrap_or_else(|_| current_gains.to_vec());
+                    let curve = if stored.len() == 10 { stored } else { current_gains.to_vec() };
+                    self.send(Command::Eq(curve.clone(), proto::EQ_CUSTOM));
+                    if let Ok(mut cfg) = self.config.lock() {
+                        cfg.eq_kind = proto::EQ_CUSTOM;
+                        cfg.eq.value = curve;
+                    }
+                    self.save();
+                }
+            });
+
+            ui.add_space(8.0);
+            let mut gains = current_gains;
+            let mut touched = false;
+            for (index, label) in proto::EQ_LABELS.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [40.0, 20.0],
+                        egui::Label::new(egui::RichText::new(format!("{label} Hz")).size(11.0).color(TEXT_DIM)),
+                    );
+                    let width = (ui.available_width() - 54.0).max(60.0);
+                    let mut value = gains[index] as f32;
+                    if ui
+                        .add_sized(
+                            [width, 20.0],
+                            egui::Slider::new(&mut value, -12.0..=12.0).show_value(false).step_by(1.0),
+                        )
+                        .changed()
+                    {
+                        gains[index] = value.round().clamp(proto::EQ_MIN as f32, proto::EQ_MAX as f32) as i8;
+                        touched = true;
+                    }
+                    let color = if gains[index] == 0 { TEXT_DIM } else { ACCENT };
+                    ui.label(egui::RichText::new(format!("{:+.0} dB", gains[index])).size(11.0).color(color));
+                });
+            }
+            if touched && self.last_eq_send.elapsed() > Duration::from_millis(120) {
+                self.last_eq_send = Instant::now();
+                self.send(Command::Eq(gains.to_vec(), proto::EQ_CUSTOM));
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.eq.value = gains.to_vec();
+                    cfg.eq_custom = gains.to_vec();
+                    cfg.eq_kind = proto::EQ_CUSTOM;
+                }
+                self.save();
+            }
+        });
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        Self::card(ui, |ui| {
+            let mut startup = self.config.lock().map(|c| c.start_with_windows).unwrap_or(false);
+            if ui
+                .checkbox(&mut startup, egui::RichText::new("arrancar con Windows").size(12.0).color(TEXT))
+                .changed()
+            {
+                let _ = config::set_startup(startup);
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.start_with_windows = startup;
+                }
+                self.save();
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Aplicar ahora").size(12.0).color(TEXT))
+                            .fill(egui::Color32::from_rgb(38, 39, 46))
+                            .corner_radius(10)
+                            .min_size(egui::vec2(140.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.send(Command::ApplyNow);
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Apagar")
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(255, 130, 130)),
+                        )
+                        .fill(egui::Color32::from_rgb(40, 26, 26))
+                        .corner_radius(10)
+                        .min_size(egui::vec2(ui.available_width(), 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.send(Command::PowerOff);
+                }
+            });
+        });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    if std::env::args().any(|arg| arg == "--icon-preview") {
+        let path = std::env::temp_dir().join("qcy_icon_preview.bmp");
+        match icon::write_preview(&path) {
+            Ok(()) => println!("{}", path.display()),
+            Err(err) => eprintln!("no pude escribir el preview: {err}"),
+        }
+        return Ok(());
+    }
+    let start_minimized = std::env::args().any(|arg| arg == "--minimized");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([WIDTH, HEIGHT])
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_visible(!start_minimized)
+            .with_title(TITLE),
+        ..Default::default()
+    };
+    eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| {
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = BG;
+            visuals.window_fill = CARD;
+            visuals.selection.bg_fill = ACCENT.gamma_multiply(0.4);
+            cc.egui_ctx.set_visuals(visuals);
+            let mut style = (*cc.egui_ctx.style()).clone();
+            style.spacing.slider_width = 160.0;
+            style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+            cc.egui_ctx.set_style(style);
+            let start_screen = if std::env::args().any(|arg| arg == "--eq") { Screen::Eq } else { Screen::Main };
+            Ok(Box::new(App::new(start_minimized, start_screen, cc.egui_ctx.clone())))
+        }),
+    )
+}

@@ -1,0 +1,12 @@
+# Build
+/qcy-control/target/
+/dist/
+
+# Python temporales de los scripts de prueba
+/.venv/
+__pycache__/
+*.pyc
+
+# Herramientas locales
+/.freebuff/
+/.cloud-attachments/
