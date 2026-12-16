@@ -4,6 +4,8 @@
 
 Una app chica para Windows que mantiene tus auriculares **QCY H2 Pro** configurados como te gustan — automáticamente, cada vez que se conectan.
 
+![Ventana de QCY Control](docs/screenshot.png)
+
 ## Por qué existe esta app
 
 La app de QCY solo corre en el celular, y los auriculares no siempre mantienen sus ajustes entre sesiones o entre dispositivos (por ejemplo, si también los usás con el celular). Así que cada vez que te sentás en la PC tenés que agarrar el celular, abrir la app de QCY y volver a configurar el game mode y el ecualizador.

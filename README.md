@@ -4,6 +4,8 @@
 
 A small Windows app that keeps your **QCY H2 Pro** headphones set the way you like — automatically, every time they connect.
 
+![QCY Control window](docs/screenshot.png)
+
 ## Why this app exists
 
 The QCY app only runs on a phone, and the headphones do not always keep their settings between sessions or across devices (for example, when you also use them with your phone). So every time you sit at the PC you have to pick up your phone, open the QCY app and set your game mode and equalizer again.
