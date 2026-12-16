@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use btleplug::api::{Central, CharPropFlags, Manager as _, Peripheral as _, ScanFilter, WriteType};
+use btleplug::api::{Central, CentralEvent, CharPropFlags, Manager as _, Peripheral as _, ScanFilter, WriteType};
 use uuid::Uuid;
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt;
@@ -77,18 +77,30 @@ impl Link {
         }
         let sn = self.sn;
         let raw = proto::command(op, sn, params);
+        let started = Instant::now();
         self.peripheral
             .write(&self.write_char, &raw, WriteType::WithoutResponse)
             .await
             .ok()?;
         let deadline = Instant::now() + wait;
-        loop {
-            let left = deadline.checked_duration_since(Instant::now())?;
-            let frame = timeout(left, self.frames.recv()).await.ok()??;
+        let result = loop {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break None;
+            };
+            let Some(frame) = timeout(left, self.frames.recv()).await.ok().flatten() else {
+                break None;
+            };
             if !frame.is_command && frame.op == op && frame.sn == sn {
-                return Some(frame);
+                break Some(frame);
             }
+        };
+        let ms = started.elapsed().as_millis();
+        if result.is_none() {
+            log(format!("send op={op:#04x} sn={sn} sin respuesta ({ms} ms)"));
+        } else if ms > 400 {
+            log(format!("send op={op:#04x} sn={sn} lento ({ms} ms)"));
         }
+        result
     }
 
     async fn read_attrs(&mut self, mask: u32) -> Vec<(u8, Vec<u8>)> {
@@ -180,6 +192,7 @@ pub fn spawn(shared: Shared, config: Arc<Mutex<Config>>) -> UnboundedSender<Comm
                     Ok(Step::Continue) => sleep(Duration::from_secs(2)).await,
                     Ok(Step::Quit) => break,
                     Err(err) => {
+                        log(format!("error de sesion: {err}"));
                         set_error(&shared, err);
                         sleep(Duration::from_secs(3)).await;
                     }
@@ -190,38 +203,85 @@ pub fn spawn(shared: Shared, config: Arc<Mutex<Config>>) -> UnboundedSender<Comm
     tx
 }
 
+/// Ventana de escaneo y pausa entre ventanas. Se escucha por eventos del
+/// adaptador (sin sondear dispositivos), asi que buscar por tandas no demora
+/// tanto y el CPU sigue bajo.
+const SCAN_WINDOW: Duration = Duration::from_secs(5);
+const SCAN_PAUSE: Duration = Duration::from_secs(5);
+
 async fn find_device(
     adapter: &Adapter,
     rx: &mut UnboundedReceiver<Command>,
     shared: &Shared,
-) -> Result<Option<(Peripheral, Option<u8>)>, Step> {
-    for _ in 0..120 {
-        let peripherals = adapter.peripherals().await.unwrap_or_default();
-        for peripheral in peripherals {
-            let Ok(Some(props)) = peripheral.properties().await else {
-                continue;
-            };
-            let Some(manufacturer) = props.manufacturer_data.get(&proto::QCY_COMPANY_ID) else {
-                continue;
-            };
-            let named_qcy = props
-                .local_name
-                .as_deref()
-                .map(|name| name.to_uppercase().contains("QCY"))
-                .unwrap_or(true);
-            if !named_qcy {
-                continue;
-            }
-            let (_, battery) = proto::advert_info(manufacturer);
-            if let Ok(mut state) = shared.lock() {
-                state.address = Some(peripheral.address().to_string());
-                state.name = props.local_name.clone();
-                if battery.is_some() {
-                    state.battery = battery;
+) -> Result<(Peripheral, Option<u8>), Step> {
+    let mut events = match adapter.events().await {
+        Ok(stream) => stream,
+        Err(err) => {
+            set_error(shared, format!("escaneo: {err}"));
+            return Err(Step::Continue);
+        }
+    };
+    loop {
+        if let Err(err) = adapter.start_scan(ScanFilter::default()).await {
+            set_error(shared, format!("escaneo: {err}"));
+            return Err(Step::Continue);
+        }
+        let window = Instant::now();
+        let deadline = tokio::time::Instant::now() + SCAN_WINDOW;
+        let mut found: Option<(Peripheral, Option<u8>)> = None;
+        while found.is_none() {
+            tokio::select! {
+                event = events.next() => {
+                    let Some(event) = event else {
+                        let _ = adapter.stop_scan().await;
+                        return Err(Step::Continue);
+                    };
+                    let id = match event {
+                        CentralEvent::DeviceDiscovered(id) | CentralEvent::DeviceUpdated(id) => id,
+                        _ => continue,
+                    };
+                    let Ok(peripheral) = adapter.peripheral(&id).await else {
+                        continue;
+                    };
+                    let Ok(Some(props)) = peripheral.properties().await else {
+                        continue;
+                    };
+                    let Some(manufacturer) = props.manufacturer_data.get(&proto::QCY_COMPANY_ID) else {
+                        continue;
+                    };
+                    let named_qcy = props
+                        .local_name
+                        .as_deref()
+                        .map(|name| name.to_uppercase().contains("QCY"))
+                        .unwrap_or(true);
+                    if !named_qcy {
+                        continue;
+                    }
+                    let (_, battery) = proto::advert_info(manufacturer);
+                    let address = peripheral.address().to_string();
+                    if let Ok(mut state) = shared.lock() {
+                        state.address = Some(address);
+                        state.name = props.local_name.clone();
+                        if battery.is_some() {
+                            state.battery = battery;
+                        }
+                    }
+                    wake();
+                    log(format!("anuncio QCY visto ({} ms en ventana)", window.elapsed().as_millis()));
+                    found = Some((peripheral, battery));
                 }
+                cmd = rx.recv() => {
+                    if matches!(cmd, None | Some(Command::Quit)) {
+                        let _ = adapter.stop_scan().await;
+                        return Err(Step::Quit);
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => break,
             }
-            wake();
-            return Ok(Some((peripheral, battery)));
+        }
+        let _ = adapter.stop_scan().await;
+        if let Some(device) = found {
+            return Ok(device);
         }
         tokio::select! {
             cmd = rx.recv() => {
@@ -229,10 +289,9 @@ async fn find_device(
                     return Err(Step::Quit);
                 }
             }
-            _ = sleep(Duration::from_millis(600)) => {}
+            _ = sleep(SCAN_PAUSE) => {}
         }
     }
-    Ok(None)
 }
 
 async fn session(
@@ -248,36 +307,29 @@ async fn session(
         state.status = "buscando el auricular".into();
     }
     wake();
+    log("sesion nueva: buscando auricular");
     let manager = Manager::new().await.map_err(|err| format!("Bluetooth: {err}"))?;
     let adapters = manager.adapters().await.map_err(|err| format!("adaptadores: {err}"))?;
     let adapter = adapters.into_iter().next().ok_or("no hay adaptador Bluetooth")?;
-    adapter
-        .start_scan(ScanFilter::default())
-        .await
-        .map_err(|err| format!("escaneo: {err}"))?;
-
-    let found = match find_device(&adapter, rx, shared).await {
+    let (peripheral, battery) = match find_device(&adapter, rx, shared).await {
         Ok(value) => value,
-        Err(step) => {
-            let _ = adapter.stop_scan().await;
-            return Ok(step);
-        }
-    };
-    let _ = adapter.stop_scan().await;
-
-    let Some((peripheral, battery)) = found else {
-        return Err("no encontre el auricular. Prendelo y espera unos segundos.".into());
+        Err(step) => return Ok(step),
     };
     set_status(shared, "conectando");
+    log("encontrado, conectando");
+    let connect_start = Instant::now();
 
     timeout(Duration::from_secs(20), peripheral.connect())
         .await
         .map_err(|_| "la conexion tardo demasiado".to_string())?
         .map_err(|err| format!("no conecto: {err}"))?;
+    log(format!("conectado en {} ms", connect_start.elapsed().as_millis()));
+    let services_start = Instant::now();
     peripheral
         .discover_services()
         .await
         .map_err(|err| format!("servicios: {err}"))?;
+    log(format!("servicios en {} ms", services_start.elapsed().as_millis()));
 
     let write_uuid = Uuid::from_u128(proto::CHAR_WRITE);
     let notify_uuid = Uuid::from_u128(proto::CHAR_NOTIFY);
@@ -328,6 +380,7 @@ async fn session(
         sn: 0,
     };
 
+    let handshake_start = Instant::now();
     if link
         .send(proto::OP_HANDSHAKE, &[0x00, 0x00], Duration::from_secs(2))
         .await
@@ -336,6 +389,7 @@ async fn session(
         let _ = peripheral.disconnect().await;
         return Err("el auricular no contesto el handshake".into());
     }
+    log(format!("handshake en {} ms", handshake_start.elapsed().as_millis()));
 
     if let Ok(mut state) = shared.lock() {
         state.connected = true;
@@ -343,13 +397,14 @@ async fn session(
         if state.battery.is_none() {
             state.battery = battery;
         }
-        state.status = "conectado".into();
+        state.status = "aplicando ajustes".into();
     }
     wake();
 
     apply_config(&mut link, config, shared).await;
     refresh(&mut link, shared).await;
     set_status(shared, "listo");
+    log("listo");
 
     let mut last_poll = Instant::now();
     loop {
@@ -365,6 +420,7 @@ async fn session(
             }
             _ = sleep(Duration::from_secs(2)) => {
                 if !peripheral.is_connected().await.unwrap_or(false) {
+                    log("se desconecto el auricular");
                     if let Ok(mut state) = shared.lock() {
                         state.connected = false;
                         state.status = "se desconecto".into();
@@ -383,29 +439,40 @@ async fn session(
 
 async fn apply_config(link: &mut Link, config: &Arc<Mutex<Config>>, shared: &Shared) {
     let cfg = config.lock().map(|c| c.clone()).unwrap_or_default();
+    let started = Instant::now();
     if cfg.game_mode.enabled {
-        link.set_work_mode(cfg.game_mode.value).await;
+        let step = Instant::now();
+        let ok = link.set_work_mode(cfg.game_mode.value).await;
+        log(format!("aplicar game_mode={} ok={ok} ({} ms)", cfg.game_mode.value, step.elapsed().as_millis()));
     }
     if cfg.balance.enabled {
-        link.set_balance(cfg.balance.value).await;
+        let step = Instant::now();
+        let ok = link.set_balance(cfg.balance.value).await;
+        log(format!("aplicar balance={} ok={ok} ({} ms)", cfg.balance.value, step.elapsed().as_millis()));
     }
     if cfg.eq.enabled {
         let mut gains = [0i8; 10];
         for (i, gain) in cfg.eq.value.iter().take(10).enumerate() {
             gains[i] = *gain;
         }
-        link.write_eq(&gains, cfg.eq_kind).await;
+        let step = Instant::now();
+        let ok = link.write_eq(&gains, cfg.eq_kind).await;
+        log(format!("aplicar eq kind={:#04x} ok={ok} ({} ms)", cfg.eq_kind, step.elapsed().as_millis()));
     }
     if cfg.volume.enabled {
-        volume::set_percent(cfg.volume.value);
+        let step = Instant::now();
+        let ok = volume::set_percent(cfg.volume.value);
+        log(format!("aplicar volumen={} ok={ok} ({} ms)", cfg.volume.value, step.elapsed().as_millis()));
     }
     if let Ok(mut state) = shared.lock() {
         state.applied_at = Some(current_time());
     }
+    log(format!("apply_config total {} ms", started.elapsed().as_millis()));
     wake();
 }
 
 async fn refresh(link: &mut Link, shared: &Shared) {
+    let started = Instant::now();
     let attrs = link.read_attrs(0xFFFF_FFFF).await;
     let mut battery = None;
     let mut work_mode = None;
@@ -426,6 +493,9 @@ async fn refresh(link: &mut Link, shared: &Shared) {
     }
     let eq = link.read_eq().await;
     let system_volume = volume::get_percent();
+    if started.elapsed() > Duration::from_millis(500) {
+        log(format!("refresh {} ms", started.elapsed().as_millis()));
+    }
     if let Ok(mut state) = shared.lock() {
         if battery.is_some() {
             state.battery = battery;
@@ -516,4 +586,24 @@ pub fn new_shared() -> Shared {
 
 pub fn read(shared: &Shared) -> Snapshot {
     snapshot(shared)
+}
+
+/// Log chico de tiempos para diagnosticar conexion y aplicado de ajustes.
+/// Se escribe en %APPDATA%\QCYControl\ble.log y se recorta solo si crece mucho.
+fn log(msg: impl AsRef<str>) {
+    use std::io::Write;
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = START.get_or_init(Instant::now);
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    let dir = std::path::PathBuf::from(base).join("QCYControl");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("ble.log");
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 100_000 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{:.2}s {}", start.elapsed().as_secs_f64(), msg.as_ref());
+    }
 }

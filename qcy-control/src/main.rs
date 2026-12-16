@@ -16,6 +16,10 @@ use eframe::egui;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
 use std::sync::mpsc::{self, Receiver, Sender as MsgSender};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    QS_ALLINPUT,
+};
 
 use ble::{Command, Snapshot};
 use config::Config;
@@ -43,9 +47,7 @@ struct App {
     config: Arc<Mutex<Config>>,
     shared: ble::Shared,
     tx: Sender,
-    tray: TrayIcon,
     pos: Position,
-    last_battery: Option<u8>,
     placed: bool,
     start_minimized: bool,
     /// eframe muestra la ventana al pintar el primer cuadro; la volvemos a ocultar
@@ -53,8 +55,6 @@ struct App {
     hide_guard: Option<Instant>,
     last_eq_send: Instant,
     screen: Screen,
-    startup_shown: bool,
-    startup_item: CheckMenuItem,
 }
 
 fn show_at_saved(pos: &Position) {
@@ -68,59 +68,122 @@ enum TrayMsg {
     Tray(TrayIconEvent),
 }
 
+fn update_tray(tray: &TrayIcon, last: &mut Option<u8>, battery: Option<u8>) {
+    if battery == *last {
+        return;
+    }
+    *last = battery;
+    let _ = tray.set_icon(Some(icon::battery_icon(battery)));
+    let text = match battery {
+        Some(value) => format!("QCY H2 Pro - {value}%"),
+        None => "QCY H2 Pro".to_string(),
+    };
+    let _ = tray.set_tooltip(Some(text));
+}
+
 fn spawn_tray_thread(
     pos: Position,
     tx: Sender,
-    show_id: MenuId,
-    quit_id: MenuId,
-    startup_id: MenuId,
     config: Arc<Mutex<Config>>,
+    shared: ble::Shared,
 ) {
-    // Sin sondeo: los eventos llegan por un canal y el hilo duerme hasta que hay uno.
-    let (event_tx, event_rx): (MsgSender<TrayMsg>, Receiver<TrayMsg>) = mpsc::channel();
-    let menu_tx = event_tx.clone();
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        let _ = menu_tx.send(TrayMsg::Menu(event.id));
-    })));
-    let tray_tx = event_tx;
-    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        let _ = tray_tx.send(TrayMsg::Tray(event));
-    }));
-
     std::thread::spawn(move || {
-        while let Ok(msg) = event_rx.recv() {
-            match msg {
-                TrayMsg::Menu(id) => {
-                    if id == quit_id {
-                        let _ = tx.send(Command::Quit);
-                        native::hide(TITLE);
-                        std::process::exit(0);
-                    } else if id == show_id {
-                        show_at_saved(&pos);
-                    } else if id == startup_id {
-                        let mut startup = false;
-                        if let Ok(mut cfg) = config.lock() {
-                            cfg.start_with_windows = !cfg.start_with_windows;
-                            startup = cfg.start_with_windows;
-                            cfg.save();
-                        }
-                        let _ = config::set_startup(startup);
-                    }
+        // El icono y el menu se crean en este hilo con su propia bomba de mensajes:
+        // asi la bandeja se actualiza aunque la ventana este oculta (eframe no corre
+        // update cuando la ventana no es visible).
+        let show_item = MenuItem::new("Abrir QCY Control", true, None);
+        let initial_startup = config.lock().map(|c| c.start_with_windows).unwrap_or(false);
+        let startup_item = CheckMenuItem::new("Iniciar con Windows", true, initial_startup, None);
+        let quit_item = MenuItem::new("Salir", true, None);
+        let menu = Menu::new();
+        let _ = menu.append(&show_item);
+        let _ = menu.append(&startup_item);
+        let _ = menu.append(&quit_item);
+        let initial_battery = shared.lock().ok().and_then(|state| state.battery);
+        let tray = match TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            // El menu de acciones (Abrir / Salir) solo con clic derecho.
+            .with_menu_on_left_click(false)
+            .with_menu_on_right_click(true)
+            .with_tooltip("QCY H2 Pro")
+            .with_icon(icon::battery_icon(initial_battery))
+            .build()
+        {
+            Ok(tray) => tray,
+            Err(_) => return,
+        };
+        let show_id = show_item.id().clone();
+        let quit_id = quit_item.id().clone();
+        let startup_id = startup_item.id().clone();
+
+        // Los eventos de bandeja y menu se atienden en este mismo hilo mientras se
+        // bombean los mensajes de Windows; paso por un canal para no reentrar.
+        let (event_tx, event_rx): (MsgSender<TrayMsg>, Receiver<TrayMsg>) = mpsc::channel();
+        let menu_tx = event_tx.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            let _ = menu_tx.send(TrayMsg::Menu(event.id));
+        })));
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            let _ = event_tx.send(TrayMsg::Tray(event));
+        }));
+
+        let mut last_battery = initial_battery;
+        let mut startup_shown = initial_startup;
+        loop {
+            // Bomba de mensajes Win32. Espera hasta 1 s si no hay nada; con eso
+            // alcanza para reflejar bateria y estado de inicio sin gastar CPU.
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
-                TrayMsg::Tray(event) => {
-                    let clicked = matches!(
-                        event,
-                        TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        }
-                    );
-                    if clicked {
-                        if native::is_visible(TITLE) {
+                MsgWaitForMultipleObjects(None, false, 1000, QS_ALLINPUT);
+            }
+            let battery = shared.lock().ok().and_then(|state| state.battery);
+            update_tray(&tray, &mut last_battery, battery);
+            let startup_now = config.lock().map(|c| c.start_with_windows).unwrap_or(false);
+            if startup_now != startup_shown {
+                startup_shown = startup_now;
+                startup_item.set_checked(startup_now);
+            }
+            while let Ok(msg) = event_rx.try_recv() {
+                match msg {
+                    TrayMsg::Menu(id) => {
+                        if id == quit_id {
+                            let _ = tx.send(Command::Quit);
                             native::hide(TITLE);
-                        } else {
+                            std::process::exit(0);
+                        } else if id == show_id {
                             show_at_saved(&pos);
+                        } else if id == startup_id {
+                            let mut startup = false;
+                            if let Ok(mut cfg) = config.lock() {
+                                cfg.start_with_windows = !cfg.start_with_windows;
+                                startup = cfg.start_with_windows;
+                                cfg.save();
+                            }
+                            let _ = config::set_startup(startup);
+                            startup_shown = startup;
+                            startup_item.set_checked(startup);
+                        }
+                    }
+                    TrayMsg::Tray(event) => {
+                        // Clic izquierdo: solo mostrar u ocultar la ventana.
+                        let clicked = matches!(
+                            event,
+                            TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            }
+                        );
+                        if clicked {
+                            if native::is_visible(TITLE) {
+                                native::hide(TITLE);
+                            } else {
+                                show_at_saved(&pos);
+                            }
                         }
                     }
                 }
@@ -135,6 +198,11 @@ impl App {
         ble::set_wake(move || ctx.request_repaint());
         let mut config = Config::load();
         config.normalize();
+        // Si el inicio con Windows estaba activado, reescribo la entrada para que
+        // apunte a este ejecutable (evita quedar apuntando a un build de debug).
+        if config.start_with_windows && !cfg!(debug_assertions) {
+            let _ = config::set_startup(true);
+        }
         let config = Arc::new(Mutex::new(config));
         let shared = ble::new_shared();
         let tx = if std::env::var("QCY_NO_BLE").is_ok() {
@@ -144,59 +212,24 @@ impl App {
             ble::spawn(shared.clone(), config.clone())
         };
 
-        let show_item = MenuItem::new("Abrir QCY Control", true, None);
-        let startup_now = config.lock().map(|c| c.start_with_windows).unwrap_or(false);
-        let startup_item = CheckMenuItem::new("Iniciar con Windows", true, startup_now, None);
-        let quit_item = MenuItem::new("Salir", true, None);
-        let menu = Menu::new();
-        let _ = menu.append(&show_item);
-        let _ = menu.append(&startup_item);
-        let _ = menu.append(&quit_item);
-        let tray = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_tooltip("QCY H2 Pro")
-            .with_icon(icon::battery_icon(None))
-            .build()
-            .expect("no pude crear el icono de bandeja");
-
         let saved_pos = config
             .lock()
             .ok()
             .and_then(|c| c.window_x.zip(c.window_y));
         let pos: Position = Arc::new(Mutex::new(saved_pos));
-        spawn_tray_thread(
-            pos.clone(),
-            tx.clone(),
-            show_item.id().clone(),
-            quit_item.id().clone(),
-            startup_item.id().clone(),
-            config.clone(),
-        );
+        spawn_tray_thread(pos.clone(), tx.clone(), config.clone(), shared.clone());
 
         App {
             config,
             shared,
             tx,
-            tray,
             pos,
-            last_battery: None,
             placed: false,
             start_minimized,
             hide_guard: start_minimized.then(|| Instant::now() + Duration::from_millis(600)),
             last_eq_send: Instant::now() - Duration::from_secs(1),
             screen: start_screen,
-            startup_shown: startup_now,
-            startup_item,
         }
-    }
-
-    fn refresh_tray(&mut self, battery: Option<u8>) {
-        let _ = self.tray.set_icon(Some(icon::battery_icon(battery)));
-        let text = match battery {
-            Some(value) => format!("QCY H2 Pro - {value}%"),
-            None => "QCY H2 Pro".to_string(),
-        };
-        let _ = self.tray.set_tooltip(Some(text));
     }
 
     fn save(&self) {
@@ -232,17 +265,7 @@ impl eframe::App for App {
             }
         }
 
-        let startup_now = self.config.lock().map(|c| c.start_with_windows).unwrap_or(false);
-        if startup_now != self.startup_shown {
-            self.startup_shown = startup_now;
-            self.startup_item.set_checked(startup_now);
-        }
-
         let snapshot = ble::read(&self.shared);
-        if snapshot.battery != self.last_battery {
-            self.last_battery = snapshot.battery;
-            self.refresh_tray(snapshot.battery);
-        }
 
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

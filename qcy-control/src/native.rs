@@ -2,8 +2,9 @@
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowRect, IsWindowVisible, SW_HIDE, SW_SHOW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    BringWindowToTop, FindWindowW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic,
+    IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::HSTRING;
 
@@ -38,12 +39,19 @@ pub fn rect(title: &str) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-/// Muestra la ventana en una posicion fisica.
+/// Muestra la ventana en una posicion fisica y la trae al frente, aunque ya
+/// este visible pero tapada por otra ventana.
 pub fn show_at(title: &str, x: i32, y: i32) {
     if let Some(handle) = find(title) {
         unsafe {
             let _ = ShowWindow(handle, SW_SHOW);
-            let _ = SetWindowPos(handle, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if IsIconic(handle).as_bool() {
+                let _ = ShowWindow(handle, SW_RESTORE);
+            }
+            // Truco topmost/notopmost: Windows permite subir al frente asi.
+            let _ = SetWindowPos(handle, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(handle, Some(HWND_NOTOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+            let _ = BringWindowToTop(handle);
             let _ = SetForegroundWindow(handle);
         }
     }
