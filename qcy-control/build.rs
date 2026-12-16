@@ -56,7 +56,39 @@ fn main() {
     let rc_file = out_dir.join("qcy_icon.rc");
     let res_file = out_dir.join("qcy_icon.res");
     let icon_escaped = icon.display().to_string().replace('\\', "\\\\");
-    std::fs::write(&rc_file, format!("1 ICON \"{icon_escaped}\"\n")).expect("no pude escribir el .rc");
+    // Version del ejecutable (Propiedades > Detalles), tomada de Cargo.toml.
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let mut parts: Vec<String> = version.split('.').map(|p| p.to_string()).collect();
+    while parts.len() < 4 {
+        parts.push("0".to_string());
+    }
+    let v4 = parts[..4].join(",");
+    let rc_text = format!(
+        "1 ICON \"{icon_escaped}\"\n\
+         1 VERSIONINFO\n\
+         FILEVERSION {v4}\n\
+         PRODUCTVERSION {v4}\n\
+         FILEOS 0x40004\n\
+         FILETYPE 0x1\n\
+         BEGIN\n\
+         BLOCK \"StringFileInfo\"\n\
+         BEGIN\n\
+         BLOCK \"040904B0\"\n\
+         BEGIN\n\
+         VALUE \"FileDescription\", \"QCY Control\"\n\
+         VALUE \"ProductName\", \"QCY Control\"\n\
+         VALUE \"FileVersion\", \"{version}\"\n\
+         VALUE \"ProductVersion\", \"{version}\"\n\
+         VALUE \"OriginalFilename\", \"qcy-control.exe\"\n\
+         END\n\
+         END\n\
+         BLOCK \"VarFileInfo\"\n\
+         BEGIN\n\
+         VALUE \"Translation\", 0x409, 1200\n\
+         END\n\
+         END\n"
+    );
+    std::fs::write(&rc_file, rc_text).expect("no pude escribir el .rc");
     let status = Command::new(&rc)
         .arg("/nologo")
         .arg("/fo")
