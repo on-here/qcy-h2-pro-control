@@ -16,6 +16,8 @@ Esta app resuelve eso para la PC:
 
 La hice para mi propia necesidad con este modelo exacto. No reemplaza a la app oficial de QCY en el celular.
 
+> **Proyecto personal, sin mantenimiento activo.** La comparto por si le sirve a alguien más para adaptarla a otro modelo. No planeo actualizaciones regulares, solo arreglos para bugs graves. Podés hacer un fork cuando quieras.
+
 ## Qué te da
 
 - **Ajustes que se mantienen**: elegís qué valores aplicar solos al conectar (cada uno tiene su casilla).
@@ -36,6 +38,7 @@ La hice para mi propia necesidad con este modelo exacto. No reemplaza a la app o
 - **Solo para el QCY H2 Pro.** Habla directo con este modelo por Bluetooth. Otros modelos de QCY u otras marcas probablemente no funcionen, y algunas opciones pueden comportarse distinto.
 - **Solo para Windows.** Está hecho para Windows 10/11 y no hay planes de soportar Linux, macOS ni Android.
 - **Proyecto personal, sin relación con QCY.** Usalo bajo tu cuenta y riesgo.
+- **Sin mantenimiento activo.** No planeo actualizaciones ni soporte regulares; quizá reciba arreglos solo para bugs graves.
 - Si los auriculares están apagados o lejos, la app queda inactiva en la bandeja casi sin usar CPU y espera a que aparezcan.
 - El preset de EQ "Classic" no está incluido: al mandarlo, los auriculares se apagaban en este modelo.
 

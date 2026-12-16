@@ -16,6 +16,8 @@ This app fixes that for the PC:
 
 It was made for my own need with this exact model. It is not a replacement for the official QCY app on your phone.
 
+> **A personal project with no active maintenance.** I share it in case it helps someone else adapt it to another model. I do not plan regular updates, only fixes for serious bugs. Feel free to fork it.
+
 ## What you get
 
 - **Settings that stick**: choose which values to apply automatically when the headphones connect (each one has its own checkbox).
@@ -36,6 +38,7 @@ It was made for my own need with this exact model. It is not a replacement for t
 - **Only for the QCY H2 Pro.** It talks to this model directly over Bluetooth. Other QCY models or other brands probably will not work, and some options may behave differently.
 - **Only for Windows.** It is built for Windows 10/11 and there are no plans to support Linux, macOS or Android.
 - **Personal project, not affiliated with QCY.** Use it at your own risk.
+- **No active maintenance.** I made this for myself and share it in case it helps someone else adapt it. I do not plan regular updates or support; it may only get fixes for serious bugs. Feel free to fork it and adapt it to another model.
 - If the headphones are off or far away, the app stays idle in the tray with almost no CPU use and waits for them to appear.
 - The "Classic" EQ preset is not included: sending it turned the headphones off on this model.
 
