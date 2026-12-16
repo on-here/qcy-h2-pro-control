@@ -87,6 +87,7 @@ fn spawn_tray_thread(
     tx: Sender,
     config: Arc<Mutex<Config>>,
     shared: ble::Shared,
+    ctx: egui::Context,
 ) {
     std::thread::spawn(move || {
         // El icono y el menu se crean en este hilo con su propia bomba de mensajes:
@@ -158,6 +159,7 @@ fn spawn_tray_thread(
                             std::process::exit(0);
                         } else if id == show_id {
                             show_at_saved(&pos);
+                            ctx.request_repaint();
                         } else if id == startup_id {
                             let mut startup = false;
                             if let Ok(mut cfg) = config.lock() {
@@ -185,6 +187,7 @@ fn spawn_tray_thread(
                                 native::hide(TITLE);
                             } else {
                                 show_at_saved(&pos);
+                                ctx.request_repaint();
                             }
                         }
                     }
@@ -197,7 +200,16 @@ fn spawn_tray_thread(
 impl App {
     fn new(start_minimized: bool, start_screen: Screen, ctx: egui::Context) -> Self {
         // El motor BLE avisa cuando cambia algo para redibujar solo en ese momento.
-        ble::set_wake(move || ctx.request_repaint());
+        // Pedir repintado con la ventana oculta hace que eframe/winit entre en un ciclo
+        // de repintado que quema un nucleo de CPU hasta que se muestra la ventana.
+        // Solo despertamos la interfaz si la ventana esta visible; al mostrarla desde
+        // la bandeja se pide un repintado y update() lee el estado actual.
+        let ctx_wake = ctx.clone();
+        ble::set_wake(move || {
+            if native::is_visible(TITLE) {
+                ctx_wake.request_repaint();
+            }
+        });
         let mut config = Config::load();
         config.normalize();
         i18n::apply_setting(config.language.as_deref());
@@ -220,7 +232,7 @@ impl App {
             .ok()
             .and_then(|c| c.window_x.zip(c.window_y));
         let pos: Position = Arc::new(Mutex::new(saved_pos));
-        spawn_tray_thread(pos.clone(), tx.clone(), config.clone(), shared.clone());
+        spawn_tray_thread(pos.clone(), tx.clone(), config.clone(), shared.clone(), ctx);
 
         App {
             config,
