@@ -1,86 +1,85 @@
 # QCY Control
 
-A small native Windows app written in Rust to control the **QCY H2 Pro** headphones over Bluetooth LE.
+A small Windows app that keeps your **QCY H2 Pro** headphones set the way you like — automatically, every time they connect.
 
-The official QCY app only runs on phones. This project is a desktop alternative for Windows, built for my own daily use with this specific model. It lives in the system tray and opens a compact dark window styled like a phone panel.
+## Why this app exists
 
-> **Scope and disclaimer**
->
-> - **Only for the QCY H2 Pro.** It talks to the headset with JieLi's RCSP protocol using opcodes, attributes and EQ curves measured on this model. Other QCY models or other JieLi-based brands will probably not work, and some commands could behave unexpectedly.
-> - **Windows only.** It uses Win32 APIs, WASAPI and the Windows Bluetooth stack through `btleplug`. There are no plans to port it to Linux, macOS or Android for now.
-> - **Personal project.** Not affiliated with QCY or JieLi. Use it at your own risk.
->
-> This is why some features are intentionally narrow: for example, the "Classic" EQ preset (`0x06`) was removed because sending it turned the headset off.
+The QCY app only runs on a phone, and the headphones do not always keep their settings between sessions or across devices (for example, when you also use them with your phone). So every time you sit at the PC you have to pick up your phone, open the QCY app and set your game mode and equalizer again.
 
-## Features
+This app fixes that for the PC:
 
-- **Game mode** on/off (advertisement attribute 5).
-- **Bass mode** using the headset's native curve type `0x07`, the same one the official app calls "New".
-- **Volume** slider that controls the Windows master volume (WASAPI).
-- **Balance** (advertisement attribute 12).
-- **Equalizer**: native 10-band EQ (31 Hz to 16 kHz) with Stock (flat), presets Default, Pop, Bass, Rock and Soft, plus an editable Custom curve.
-- **Power off** the headset from the app.
-- **Apply on connect**: each feature has a checkbox so its saved value is applied automatically every time the headset connects.
-- **Start with Windows**: toggle in the window footer and in the tray right-click menu. The app starts minimized to the tray with no console window.
-- **Tray icon** showing battery percentage: white above 50 %, orange at 50 % or less, red at 30 % or less, and solid red when there is no data. The battery refreshes in the background even while the window is hidden.
-- **Tray behavior**: left click shows or hides the window. Right click opens the action menu (Open, Start with Windows, Quit). "Open" brings an already-open window back to the front.
-- **Saved settings** in `%APPDATA%\QCYControl\config.json`. The window position is remembered too.
+- You set your preferences **once** in the app: game mode, equalizer, bass, volume.
+- Every time the headphones connect to the PC, the app **applies them for you** — no phone needed, nothing to remember.
+- It lives in the system tray, starts with Windows if you want, and shows the battery level at all times.
 
-## Build
+It was made for my own need with this exact model. It is not a replacement for the official QCY app on your phone.
 
-Requirements:
+## What you get
 
-- Rust (edition 2024) with the MSVC toolchain on Windows.
-- Windows SDK `rc.exe` (used by `build.rs` to embed `icon.ico` into the `.exe`; if missing, the build still succeeds with a warning and no icon).
+- **Settings that stick**: choose which values to apply automatically when the headphones connect (each one has its own checkbox).
+- **Game mode** on or off with one click.
+- **Bass mode** using the headset's built-in bass curve (the one QCY calls "New").
+- **Equalizer** with presets (Stock, Default, Pop, Bass, Rock, Soft) and a Custom 10-band curve you can edit.
+- **Volume** slider that moves the Windows volume.
+- **Balance** control.
+- **Power off** the headphones from the PC.
+- **Battery in the tray**: the tray icon shows the battery percentage and changes color (white, orange, red) as it drops, and updates even when the window is closed.
+- **Small dark phone-style window** that stays out of the way; left click on the tray icon shows or hides it, right click opens the menu.
+- **Starts with Windows** and can start minimized to the tray, with no console window.
+- **Remembers everything**: your settings are saved in `%APPDATA%\QCYControl\config.json`.
+
+## Good to know
+
+- **Only for the QCY H2 Pro.** It talks to this model directly over Bluetooth. Other QCY models or other brands probably will not work, and some options may behave differently.
+- **Only for Windows.** It is built for Windows 10/11 and there are no plans to support Linux, macOS or Android.
+- **Personal project, not affiliated with QCY.** Use it at your own risk.
+- If the headphones are off or far away, the app stays idle in the tray with almost no CPU use and waits for them to appear.
+- The "Classic" EQ preset is not included: sending it turned the headphones off on this model.
+
+## Build and run
+
+Only needed if you want to compile it yourself. Requires Rust on Windows with the MSVC toolchain (the Windows SDK `rc.exe` embeds the icon; if it is missing, the build still works but the `.exe` has no icon).
 
 ```bash
 cd qcy-control
 cargo build --release
 ```
 
-The executable is `qcy-control/target/release/qcy-control.exe`. Release builds use the Windows GUI subsystem, so no console window opens.
-
-## Run
+The executable is `qcy-control/target/release/qcy-control.exe`. Release builds open no console window.
 
 ```bash
 qcy-control.exe              # open the window
 qcy-control.exe --minimized  # start in the tray only
-qcy-control.exe --eq         # open directly in the EQ editor
-qcy-control.exe --icon-preview  # write a BMP preview of the tray icon to %TEMP%
+qcy-control.exe --eq         # open straight to the EQ editor
 ```
 
-- Turn on the headset and keep it near the PC. The app finds it through BLE advertisements, connects and applies the saved "apply on connect" settings.
-- Bluetooth scanning runs in short 5-second windows with 5-second pauses and listens to adapter events, so idle CPU stays near zero when the headset is off.
-- Test helper: set `QCY_NO_BLE=1` to run the UI without Bluetooth.
+Set `QCY_NO_BLE=1` to try the interface without connecting to Bluetooth.
 
-## Configuration file
+## Troubleshooting
 
-`%APPDATA%\QCYControl\config.json` stores each feature's enabled flag and value, the EQ curve and kind, the custom curve, the window position and the start-with-Windows flag. The app writes it automatically from the UI.
+Connection and apply timings are written to `%APPDATA%\QCYControl\ble.log` (only slow or failed steps, trimmed when it gets big). Delete the file any time; the app creates it again.
 
-## Diagnostics
+## For developers
 
-Connection and apply timings are logged to `%APPDATA%\QCYControl\ble.log` (only slow or failed commands and connection phases). The file is trimmed automatically when it grows past ~100 KB.
+<details>
+<summary>Technical notes and project layout</summary>
 
-## Project layout
+- **Protocol**: JieLi RCSP over BLE, service `0xA002`, write characteristic `00000001-…`, notify characteristic `00000002-…`. Frame: `FE DC BA | flag | opcode | length (2 bytes, big endian) | sn | params | EF`. Device matched by QCY company ID `0x521C` in manufacturer data.
+- **Scanning**: event-driven (`CentralEvent`) in 5 s windows with 5 s pauses, no polling, to keep CPU low and still connect in ~1–3 s.
+- **Tray**: its own thread with a Win32 message pump, because `eframe` does not run `update` while the window is hidden.
+- **Stack**: Rust edition 2024, `eframe`/`egui`, `btleplug`, `tray-icon`, `windows`, `winreg`.
 
 | Path | Purpose |
 | --- | --- |
 | `qcy-control/src/main.rs` | egui window, UI widgets, tray thread and app state |
-| `qcy-control/src/ble.rs` | BLE engine: event-based scanning, connection, commands, saved-config apply, reconnect loop |
+| `qcy-control/src/ble.rs` | BLE engine: scanning, connection, commands, apply saved config, reconnect loop |
 | `qcy-control/src/proto.rs` | RCSP frames, attributes, LTV parsing and EQ curves |
 | `qcy-control/src/config.rs` | Saved config and Windows startup registry entry |
-| `qcy-control/src/icon.rs` | Battery tray icon generator and `--icon-preview` |
-| `qcy-control/src/native.rs`, `winpos.rs` | Win32 window helpers (show at position, hide, bring to front) and default position |
+| `qcy-control/src/icon.rs` | Battery tray icon and `--icon-preview` |
+| `qcy-control/src/native.rs`, `winpos.rs` | Win32 window helpers and default position |
 | `qcy-control/src/volume.rs` | Windows master volume via WASAPI |
-| `qcy-control/build.rs` | Embeds `icon.ico` into the `.exe` with `rc.exe` |
-| `qcy-control/icon.ico` | App and window icon (orange battery with a bolt) |
+| `qcy-control/build.rs`, `icon.ico` | App icon and embedding via `rc.exe` |
 | `tools/make_icon.py` | Dependency-free generator for `icon.ico` |
-| `tools/*.py`, `tools/*.ps1`, `qcy_proto.py` | Development probes, diagnostic scripts and window/tray helpers (require Python with `bleak` for the BLE scripts) |
+| `tools/*.py`, `tools/*.ps1`, `qcy_proto.py` | Development probes and window/tray helper scripts |
 
-## Technical notes
-
-- Control channel: BLE service `0xA002`, write characteristic `00000001-…`, notify characteristic `00000002-…`.
-- RCSP frame: `FE DC BA | flag | opcode | length (2 bytes, big endian) | sn | params | EF`.
-- The headset is matched by QCY's Bluetooth company ID `0x521C` in the manufacturer data, with the name containing "QCY" when a name is present.
-- Scanning is event-driven (`CentralEvent`), not polled, to keep CPU usage low.
-- The tray icon and menu live on their own thread with a Win32 message pump, because `eframe` does not run `update` while the window is hidden.
+</details>
