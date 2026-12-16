@@ -3,6 +3,7 @@
 
 mod ble;
 mod config;
+mod i18n;
 mod icon;
 mod native;
 mod proto;
@@ -91,10 +92,11 @@ fn spawn_tray_thread(
         // El icono y el menu se crean en este hilo con su propia bomba de mensajes:
         // asi la bandeja se actualiza aunque la ventana este oculta (eframe no corre
         // update cuando la ventana no es visible).
-        let show_item = MenuItem::new("Abrir QCY Control", true, None);
+        // El menu de clic derecho queda siempre en ingles.
+        let show_item = MenuItem::new("Open QCY Control", true, None);
         let initial_startup = config.lock().map(|c| c.start_with_windows).unwrap_or(false);
-        let startup_item = CheckMenuItem::new("Iniciar con Windows", true, initial_startup, None);
-        let quit_item = MenuItem::new("Salir", true, None);
+        let startup_item = CheckMenuItem::new("Start with Windows", true, initial_startup, None);
+        let quit_item = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
         let _ = menu.append(&show_item);
         let _ = menu.append(&startup_item);
@@ -198,6 +200,7 @@ impl App {
         ble::set_wake(move || ctx.request_repaint());
         let mut config = Config::load();
         config.normalize();
+        i18n::apply_setting(config.language.as_deref());
         // Si el inicio con Windows estaba activado, reescribo la entrada para que
         // apunte a este ejecutable (evita quedar apuntando a un build de debug).
         if config.start_with_windows && !cfg!(debug_assertions) {
@@ -288,23 +291,24 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(MARGIN)))
             .show(ctx, |ui| {
+                let t = i18n::tr();
                 self.header(ui, snapshot);
                 ui.add_space(10.0);
                 match self.screen {
                     Screen::Main => {
-                        self.game_mode(ui, snapshot);
+                        self.game_mode(ui, snapshot, t);
                         ui.add_space(8.0);
-                        self.bass_mode(ui, snapshot);
+                        self.bass_mode(ui, snapshot, t);
                         ui.add_space(8.0);
-                        self.volume(ui, snapshot);
+                        self.volume(ui, snapshot, t);
                         ui.add_space(8.0);
-                        self.balance(ui, snapshot);
+                        self.balance(ui, snapshot, t);
                         ui.add_space(8.0);
-                        self.eq_summary(ui, snapshot);
+                        self.eq_summary(ui, snapshot, t);
                         ui.add_space(10.0);
-                        self.footer(ui);
+                        self.footer(ui, t);
                     }
-                    Screen::Eq => self.eq_editor(ui, snapshot),
+                    Screen::Eq => self.eq_editor(ui, snapshot, t),
                 }
             });
     }
@@ -321,10 +325,11 @@ impl App {
                     .strong(),
                 );
                 ui.horizontal(|ui| {
+                    let text = i18n::status_text(i18n::current(), &snapshot.status);
                     let (dot, text) = if snapshot.connected {
-                        (egui::Color32::from_rgb(80, 200, 120), snapshot.status.clone())
+                        (egui::Color32::from_rgb(80, 200, 120), text)
                     } else {
-                        (TEXT_DIM, snapshot.status.clone())
+                        (TEXT_DIM, text)
                     };
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 3.5, dot);
@@ -405,10 +410,10 @@ impl App {
         )
     }
 
-    fn game_mode(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn game_mode(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, t: &'static i18n::Strings) {
         Self::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Game mode").size(14.0).color(TEXT));
+                ui.label(egui::RichText::new(t.game_mode).size(14.0).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let current = snapshot.work_mode == Some(proto::WORK_MODE_GAME);
                     if Self::switch(ui, current).clicked() {
@@ -423,7 +428,7 @@ impl App {
             ui.add_space(2.0);
             let mut enabled = self.config.lock().map(|c| c.game_mode.enabled).unwrap_or(false);
             if ui
-                .checkbox(&mut enabled, egui::RichText::new("aplicar al conectar").size(11.0).color(TEXT_DIM))
+                .checkbox(&mut enabled, egui::RichText::new(t.apply_on_connect).size(11.0).color(TEXT_DIM))
                 .changed()
             {
                 if let Ok(mut cfg) = self.config.lock() {
@@ -435,11 +440,11 @@ impl App {
         });
     }
 
-    fn volume(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn volume(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, t: &'static i18n::Strings) {
         Self::card(ui, |ui| {
             let mut value = snapshot.volume.unwrap_or(0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Volumen").size(14.0).color(TEXT));
+                ui.label(egui::RichText::new(t.volume).size(14.0).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(format!("{value}%")).size(12.0).color(TEXT_DIM));
                 });
@@ -453,7 +458,7 @@ impl App {
             }
             let mut enabled = self.config.lock().map(|c| c.volume.enabled).unwrap_or(false);
             if ui
-                .checkbox(&mut enabled, egui::RichText::new("fijar al conectar").size(11.0).color(TEXT_DIM))
+                .checkbox(&mut enabled, egui::RichText::new(t.fix_on_connect).size(11.0).color(TEXT_DIM))
                 .changed()
             {
                 if let Ok(mut cfg) = self.config.lock() {
@@ -465,13 +470,13 @@ impl App {
         });
     }
 
-    fn balance(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn balance(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, t: &'static i18n::Strings) {
         Self::card(ui, |ui| {
             let mut value = snapshot.balance.unwrap_or(50);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Balance").size(14.0).color(TEXT));
+                ui.label(egui::RichText::new(t.balance).size(14.0).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let text = if value == 50 { "centro".to_string() } else { format!("{value}") };
+                    let text = if value == 50 { t.center.to_string() } else { format!("{value}") };
                     ui.label(egui::RichText::new(text).size(12.0).color(TEXT_DIM));
                 });
             });
@@ -484,7 +489,7 @@ impl App {
             }
             let mut enabled = self.config.lock().map(|c| c.balance.enabled).unwrap_or(false);
             if ui
-                .checkbox(&mut enabled, egui::RichText::new("aplicar al conectar").size(11.0).color(TEXT_DIM))
+                .checkbox(&mut enabled, egui::RichText::new(t.apply_on_connect).size(11.0).color(TEXT_DIM))
                 .changed()
             {
                 if let Ok(mut cfg) = self.config.lock() {
@@ -496,7 +501,7 @@ impl App {
         });
     }
 
-    fn bass_mode(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn bass_mode(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, t: &'static i18n::Strings) {
         let current_kind = snapshot
             .eq
             .map(|(_, kind)| kind)
@@ -504,7 +509,7 @@ impl App {
         let bass_on = current_kind == proto::EQ_BASS_KIND;
         Self::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Bass mode").size(14.0).color(TEXT));
+                ui.label(egui::RichText::new(t.bass_mode).size(14.0).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if Self::switch(ui, bass_on).clicked() {
                         let curve = proto::eq_curve(proto::EQ_BASS_KIND).unwrap_or([0; 10]);
@@ -540,7 +545,7 @@ impl App {
             ui.add_space(2.0);
             let mut enabled = self.config.lock().map(|c| c.eq.enabled).unwrap_or(false);
             if ui
-                .checkbox(&mut enabled, egui::RichText::new("aplicar al conectar").size(11.0).color(TEXT_DIM))
+                .checkbox(&mut enabled, egui::RichText::new(t.apply_on_connect).size(11.0).color(TEXT_DIM))
                 .changed()
             {
                 if let Ok(mut cfg) = self.config.lock() {
@@ -551,7 +556,7 @@ impl App {
         });
     }
 
-    fn eq_summary(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn eq_summary(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, t: &'static i18n::Strings) {
         let (kind, flat) = snapshot
             .eq
             .map(|(gains, kind)| (kind, gains.iter().all(|g| *g == 0)))
@@ -566,13 +571,13 @@ impl App {
         Self::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Equalizer").size(14.0).color(TEXT));
+                    ui.label(egui::RichText::new(t.equalizer).size(14.0).color(TEXT));
                     ui.label(egui::RichText::new(label).size(11.0).color(TEXT_DIM));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Editar").size(12.0).color(egui::Color32::BLACK))
+                            egui::Button::new(egui::RichText::new(t.edit).size(12.0).color(egui::Color32::BLACK))
                                 .fill(ACCENT)
                                 .corner_radius(10)
                                 .min_size(egui::vec2(76.0, 28.0)),
@@ -586,7 +591,7 @@ impl App {
         });
     }
 
-    fn eq_editor(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn eq_editor(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, t: &'static i18n::Strings) {
         let (current_gains, current_kind) = snapshot
             .eq
             .map(|(gains, kind)| (gains, kind))
@@ -608,11 +613,11 @@ impl App {
 
         Self::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Equalizer").size(14.0).color(TEXT));
+                ui.label(egui::RichText::new(t.equalizer).size(14.0).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("Listo").size(12.0).color(egui::Color32::BLACK))
+                            egui::Button::new(egui::RichText::new(t.done).size(12.0).color(egui::Color32::BLACK))
                                 .fill(ACCENT)
                                 .corner_radius(10)
                                 .min_size(egui::vec2(64.0, 26.0)),
@@ -623,7 +628,7 @@ impl App {
                     }
                     let mut enabled = self.config.lock().map(|c| c.eq.enabled).unwrap_or(false);
                     if ui
-                        .checkbox(&mut enabled, egui::RichText::new("al conectar").size(11.0).color(TEXT_DIM))
+                        .checkbox(&mut enabled, egui::RichText::new(t.eq_on_connect).size(11.0).color(TEXT_DIM))
                         .changed()
                     {
                         if let Ok(mut cfg) = self.config.lock() {
@@ -650,7 +655,7 @@ impl App {
                             .corner_radius(8)
                             .min_size(egui::vec2(48.0, 24.0)),
                     )
-                    .on_hover_text("EQ de fabrica, plano")
+                    .on_hover_text(t.stock_hover)
                     .clicked()
                 {
                     let flat = vec![0i8; 10];
@@ -749,11 +754,11 @@ impl App {
         });
     }
 
-    fn footer(&mut self, ui: &mut egui::Ui) {
+    fn footer(&mut self, ui: &mut egui::Ui, t: &'static i18n::Strings) {
         Self::card(ui, |ui| {
             let mut startup = self.config.lock().map(|c| c.start_with_windows).unwrap_or(false);
             if ui
-                .checkbox(&mut startup, egui::RichText::new("arrancar con Windows").size(12.0).color(TEXT))
+                .checkbox(&mut startup, egui::RichText::new(t.start_with_windows).size(12.0).color(TEXT))
                 .changed()
             {
                 let _ = config::set_startup(startup);
@@ -766,7 +771,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new("Aplicar ahora").size(12.0).color(TEXT))
+                        egui::Button::new(egui::RichText::new(t.apply_now).size(12.0).color(TEXT))
                             .fill(egui::Color32::from_rgb(38, 39, 46))
                             .corner_radius(10)
                             .min_size(egui::vec2(140.0, 30.0)),
@@ -778,7 +783,7 @@ impl App {
                 if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new("Apagar")
+                            egui::RichText::new(t.power_off)
                                 .size(12.0)
                                 .color(egui::Color32::from_rgb(255, 130, 130)),
                         )
@@ -790,6 +795,36 @@ impl App {
                 {
                     self.send(Command::PowerOff);
                 }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t.language).size(11.0).color(TEXT_DIM));
+                let mut setting = self
+                    .config
+                    .lock()
+                    .ok()
+                    .and_then(|c| c.language.clone())
+                    .unwrap_or_else(|| "auto".into());
+                let label = match setting.as_str() {
+                    "es" => "Español",
+                    "en" => "English",
+                    _ => t.lang_auto,
+                };
+                egui::ComboBox::from_id_salt("language")
+                    .selected_text(egui::RichText::new(label).size(11.0).color(TEXT))
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for (value, name) in [("auto", t.lang_auto), ("es", "Español"), ("en", "English")] {
+                            if ui.selectable_label(setting == value, name).clicked() && setting != value {
+                                setting = value.to_string();
+                                if let Ok(mut cfg) = self.config.lock() {
+                                    cfg.language = Some(setting.clone());
+                                }
+                                i18n::apply_setting(Some(&setting));
+                                self.save();
+                            }
+                        }
+                    });
             });
         });
     }

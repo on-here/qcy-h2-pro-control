@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::{sleep, timeout};
 
 use crate::config::Config;
+use crate::i18n::tr;
 use crate::proto::{self, Frame};
 use crate::volume;
 
@@ -182,7 +183,7 @@ pub fn spawn(shared: Shared, config: Arc<Mutex<Config>>) -> UnboundedSender<Comm
         let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(rt) => rt,
             Err(err) => {
-                set_error(&shared, format!("sin runtime: {err}"));
+                set_error(&shared, format!("{}: {err}", tr().err_no_runtime));
                 return;
             }
         };
@@ -217,13 +218,13 @@ async fn find_device(
     let mut events = match adapter.events().await {
         Ok(stream) => stream,
         Err(err) => {
-            set_error(shared, format!("escaneo: {err}"));
+            set_error(shared, format!("{}: {err}", tr().err_scan));
             return Err(Step::Continue);
         }
     };
     loop {
         if let Err(err) = adapter.start_scan(ScanFilter::default()).await {
-            set_error(shared, format!("escaneo: {err}"));
+            set_error(shared, format!("{}: {err}", tr().err_scan));
             return Err(Step::Continue);
         }
         let window = Instant::now();
@@ -300,35 +301,35 @@ async fn session(
     rx: &mut UnboundedReceiver<Command>,
 ) -> Result<Step, String> {
     {
-        let mut state = shared.lock().map_err(|_| "estado bloqueado")?;
+        let mut state = shared.lock().map_err(|_| tr().err_state_locked)?;
         state.connected = false;
         state.error = None;
         state.work_mode = None;
-        state.status = "buscando el auricular".into();
+        state.status = "searching".into();
     }
     wake();
     log("sesion nueva: buscando auricular");
-    let manager = Manager::new().await.map_err(|err| format!("Bluetooth: {err}"))?;
-    let adapters = manager.adapters().await.map_err(|err| format!("adaptadores: {err}"))?;
-    let adapter = adapters.into_iter().next().ok_or("no hay adaptador Bluetooth")?;
+    let manager = Manager::new().await.map_err(|err| format!("{}: {err}", tr().err_bluetooth))?;
+    let adapters = manager.adapters().await.map_err(|err| format!("{}: {err}", tr().err_adapters))?;
+    let adapter = adapters.into_iter().next().ok_or(tr().err_no_adapter)?;
     let (peripheral, battery) = match find_device(&adapter, rx, shared).await {
         Ok(value) => value,
         Err(step) => return Ok(step),
     };
-    set_status(shared, "conectando");
+    set_status(shared, "connecting");
     log("encontrado, conectando");
     let connect_start = Instant::now();
 
     timeout(Duration::from_secs(20), peripheral.connect())
         .await
-        .map_err(|_| "la conexion tardo demasiado".to_string())?
-        .map_err(|err| format!("no conecto: {err}"))?;
+        .map_err(|_| tr().err_connect_timeout.to_string())?
+        .map_err(|err| format!("{}: {err}", tr().err_connect_failed))?;
     log(format!("conectado en {} ms", connect_start.elapsed().as_millis()));
     let services_start = Instant::now();
     peripheral
         .discover_services()
         .await
-        .map_err(|err| format!("servicios: {err}"))?;
+        .map_err(|err| format!("{}: {err}", tr().err_services))?;
     log(format!("servicios en {} ms", services_start.elapsed().as_millis()));
 
     let write_uuid = Uuid::from_u128(proto::CHAR_WRITE);
@@ -350,17 +351,17 @@ async fn session(
     }
     let (Some(write_char), Some(notify_char)) = (write_char, notify_char) else {
         let _ = peripheral.disconnect().await;
-        return Err("el auricular no expone el canal de control 0xA002".into());
+        return Err(tr().err_no_channel.to_string());
     };
 
     peripheral
         .subscribe(&notify_char)
         .await
-        .map_err(|err| format!("no pude escuchar avisos: {err}"))?;
+        .map_err(|err| format!("{}: {err}", tr().err_subscribe))?;
     let mut stream = peripheral
         .notifications()
         .await
-        .map_err(|err| format!("avisos: {err}"))?;
+        .map_err(|err| format!("{}: {err}", tr().err_notifications))?;
     let (frame_tx, frame_rx) = unbounded_channel::<Frame>();
     tokio::spawn(async move {
         let mut parser = proto::Parser::default();
@@ -387,7 +388,7 @@ async fn session(
         .is_none()
     {
         let _ = peripheral.disconnect().await;
-        return Err("el auricular no contesto el handshake".into());
+        return Err(tr().err_handshake.to_string());
     }
     log(format!("handshake en {} ms", handshake_start.elapsed().as_millis()));
 
@@ -397,13 +398,13 @@ async fn session(
         if state.battery.is_none() {
             state.battery = battery;
         }
-        state.status = "aplicando ajustes".into();
+        state.status = "applying".into();
     }
     wake();
 
     apply_config(&mut link, config, shared).await;
     refresh(&mut link, shared).await;
-    set_status(shared, "listo");
+    set_status(shared, "ready");
     log("listo");
 
     let mut last_poll = Instant::now();
@@ -423,7 +424,7 @@ async fn session(
                     log("se desconecto el auricular");
                     if let Ok(mut state) = shared.lock() {
                         state.connected = false;
-                        state.status = "se desconecto".into();
+                        state.status = "disconnected".into();
                     }
                     wake();
                     return Ok(Step::Continue);
@@ -523,7 +524,7 @@ async fn run_command(command: Command, link: &mut Link, shared: &Shared, config:
             let read = link.read_work_mode().await;
             if let Ok(mut state) = shared.lock() {
                 state.work_mode = read;
-                state.error = (!ok).then(|| "el auricular no acepto el game mode".to_string());
+                state.error = (!ok).then(|| tr().err_game_reject.to_string());
             }
             wake();
         }
@@ -531,7 +532,7 @@ async fn run_command(command: Command, link: &mut Link, shared: &Shared, config:
             let ok = link.set_balance(value).await;
             if let Ok(mut state) = shared.lock() {
                 state.balance = Some(value);
-                state.error = (!ok).then(|| "el auricular no acepto el balance".to_string());
+                state.error = (!ok).then(|| tr().err_balance_reject.to_string());
             }
             wake();
         }
@@ -544,7 +545,7 @@ async fn run_command(command: Command, link: &mut Link, shared: &Shared, config:
             let read = link.read_eq().await;
             if let Ok(mut state) = shared.lock() {
                 state.eq = read;
-                state.error = (!ok).then(|| "el auricular no acepto el EQ".to_string());
+                state.error = (!ok).then(|| tr().err_eq_reject.to_string());
             }
             wake();
         }
@@ -552,15 +553,15 @@ async fn run_command(command: Command, link: &mut Link, shared: &Shared, config:
             let ok = volume::set_percent(percent);
             if let Ok(mut state) = shared.lock() {
                 state.volume = volume::get_percent();
-                state.error = (!ok).then(|| "no pude cambiar el volumen".to_string());
+                state.error = (!ok).then(|| tr().err_volume_fail.to_string());
             }
             wake();
         }
         Command::PowerOff => {
             let ok = link.power_off().await;
             if let Ok(mut state) = shared.lock() {
-                state.error = (!ok).then(|| "el auricular no acepto apagarse".to_string());
-                state.status = if ok { "apagando".into() } else { "error al apagar".into() };
+                state.error = (!ok).then(|| tr().err_poweroff_reject.to_string());
+                state.status = if ok { "powering_off".into() } else { "power_off_error".into() };
             }
             wake();
             let _ = link.peripheral.disconnect().await;

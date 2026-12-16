@@ -1,3 +1,5 @@
+[Versión en español](README.es.md) · **English**
+
 # QCY Control
 
 A small Windows app that keeps your **QCY H2 Pro** headphones set the way you like — automatically, every time they connect.
@@ -24,7 +26,8 @@ It was made for my own need with this exact model. It is not a replacement for t
 - **Balance** control.
 - **Power off** the headphones from the PC.
 - **Battery in the tray**: the tray icon shows the battery percentage and changes color (white, orange, red) as it drops, and updates even when the window is closed.
-- **Small dark phone-style window** that stays out of the way; left click on the tray icon shows or hides it, right click opens the menu.
+- **Small dark phone-style window** that stays out of the way; left click on the tray icon shows or hides it, right click opens the menu (the tray menu is always in English).
+- **Spanish and English**: the interface follows the Windows language by default, and you can pick Spanish or English at the bottom of the window.
 - **Starts with Windows** and can start minimized to the tray, with no console window.
 - **Remembers everything**: your settings are saved in `%APPDATA%\QCYControl\config.json`.
 
@@ -75,6 +78,7 @@ Connection and apply timings are written to `%APPDATA%\QCYControl\ble.log` (only
 | `qcy-control/src/ble.rs` | BLE engine: scanning, connection, commands, apply saved config, reconnect loop |
 | `qcy-control/src/proto.rs` | RCSP frames, attributes, LTV parsing and EQ curves |
 | `qcy-control/src/config.rs` | Saved config and Windows startup registry entry |
+| `qcy-control/src/i18n.rs` | Spanish/English texts and Windows language detection |
 | `qcy-control/src/icon.rs` | Battery tray icon and `--icon-preview` |
 | `qcy-control/src/native.rs`, `winpos.rs` | Win32 window helpers and default position |
 | `qcy-control/src/volume.rs` | Windows master volume via WASAPI |
