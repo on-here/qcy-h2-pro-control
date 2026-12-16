@@ -14,7 +14,7 @@ Esta app resuelve eso para la PC:
 - Cada vez que los auriculares se conectan a la PC, la app **las aplica sola** — sin celular, sin acordarte de nada.
 - Vive en la bandeja del sistema, arranca con Windows si querés, y muestra la batería todo el tiempo.
 
-La hice para mi propia necesidad con este modelo exacto. No reemplaza a la app oficial de QCY en el celular.
+La hice para mi propia necesidad con este modelo exacto. No reemplaza a la app oficial de QCY en el celular. Todo lo que cambia (game mode, bass, ecualizador, balance) es un ajuste del propio auricular; la app solo te deja controlar esos ajustes desde la PC.
 
 > **Proyecto personal, sin mantenimiento activo.** La comparto por si le sirve a alguien más para adaptarla a otro modelo. No planeo actualizaciones regulares, solo arreglos para bugs graves. Podés hacer un fork cuando quieras.
 
@@ -23,7 +23,7 @@ La hice para mi propia necesidad con este modelo exacto. No reemplaza a la app o
 - **Ajustes que se mantienen**: elegís qué valores aplicar solos al conectar (cada uno tiene su casilla).
 - **Game mode** on u off con un clic.
 - **Bass mode** con la curva de graves del auricular (la que QCY llama "New").
-- **Ecualizador** con presets (Stock, Default, Pop, Bass, Rock, Soft) y una curva Custom de 10 bandas editable.
+- **Ecualizador** con presets (Stock, Default, Pop, Bass, Rock, Soft) y una curva Custom de 10 bandas editable. Es el **ecualizador integrado del auricular**: la curva se guarda y se procesa dentro del QCY H2 Pro, no en Windows ni en esta app. Es el mismo EQ que configurarías desde la app oficial del celular, afecta a todo el sonido de cualquier app, y la PC no necesita drivers de audio ni dispositivos virtuales.
 - **Volumen** con una barra que mueve el volumen de Windows.
 - **Balance**.
 - **Apagar** los auriculares desde la PC.

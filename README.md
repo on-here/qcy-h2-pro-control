@@ -14,7 +14,7 @@ This app fixes that for the PC:
 - Every time the headphones connect to the PC, the app **applies them for you** — no phone needed, nothing to remember.
 - It lives in the system tray, starts with Windows if you want, and shows the battery level at all times.
 
-It was made for my own need with this exact model. It is not a replacement for the official QCY app on your phone.
+It was made for my own need with this exact model. It is not a replacement for the official QCY app on your phone. Everything it changes (game mode, bass, equalizer, balance) is a setting of the headphones themselves; the app only lets you control those settings from the PC.
 
 > **A personal project with no active maintenance.** I share it in case it helps someone else adapt it to another model. I do not plan regular updates, only fixes for serious bugs. Feel free to fork it.
 
@@ -23,7 +23,7 @@ It was made for my own need with this exact model. It is not a replacement for t
 - **Settings that stick**: choose which values to apply automatically when the headphones connect (each one has its own checkbox).
 - **Game mode** on or off with one click.
 - **Bass mode** using the headset's built-in bass curve (the one QCY calls "New").
-- **Equalizer** with presets (Stock, Default, Pop, Bass, Rock, Soft) and a Custom 10-band curve you can edit.
+- **Equalizer** with presets (Stock, Default, Pop, Bass, Rock, Soft) and a Custom 10-band curve you can edit. This is the headset's **own built-in equalizer**: the curve is stored and processed inside the QCY H2 Pro, not by Windows or by this app. That means it is the same EQ you would set from the official phone app, it applies to all sound from any app, and the PC does not need any audio driver or virtual device.
 - **Volume** slider that moves the Windows volume.
 - **Balance** control.
 - **Power off** the headphones from the PC.
