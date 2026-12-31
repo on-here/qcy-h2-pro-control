@@ -1,6 +1,7 @@
 //! Motor BLE: escanea el anuncio del auricular, conecta, aplica los valores
 //! guardados y atiende los comandos de la ventana.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,14 @@ use crate::proto::{self, Frame};
 use crate::volume;
 
 pub type Shared = Arc<Mutex<Snapshot>>;
+
+/// La pone en true el motor BLE cuando termino de mandar el apagado pedido por
+/// el cierre de sesion de Windows (asi el hilo del aviso no corta la escritura).
+pub static SHUTDOWN_POWER_OFF_DONE: AtomicBool = AtomicBool::new(false);
+
+pub fn shutdown_power_off_done() {
+    SHUTDOWN_POWER_OFF_DONE.store(true, Ordering::SeqCst);
+}
 
 /// Aviso a la ventana para que se redibuje cuando cambia el estado.
 static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
@@ -272,9 +281,13 @@ async fn find_device(
                     found = Some((peripheral, battery));
                 }
                 cmd = rx.recv() => {
-                    if matches!(cmd, None | Some(Command::Quit)) {
-                        let _ = adapter.stop_scan().await;
-                        return Err(Step::Quit);
+                    match cmd {
+                        None | Some(Command::Quit) => {
+                            let _ = adapter.stop_scan().await;
+                            return Err(Step::Quit);
+                        }
+                        Some(Command::PowerOff) => shutdown_power_off_done(),
+                        _ => {}
                     }
                 }
                 _ = tokio::time::sleep_until(deadline) => break,
@@ -286,8 +299,10 @@ async fn find_device(
         }
         tokio::select! {
             cmd = rx.recv() => {
-                if matches!(cmd, None | Some(Command::Quit)) {
-                    return Err(Step::Quit);
+                match cmd {
+                    None | Some(Command::Quit) => return Err(Step::Quit),
+                    Some(Command::PowerOff) => shutdown_power_off_done(),
+                    _ => {}
                 }
             }
             _ = sleep(SCAN_PAUSE) => {}
@@ -565,6 +580,8 @@ async fn run_command(command: Command, link: &mut Link, shared: &Shared, config:
             }
             wake();
             let _ = link.peripheral.disconnect().await;
+            // Avisa al hilo de apagado de Windows que ya se mando la orden.
+            shutdown_power_off_done();
         }
     }
 }

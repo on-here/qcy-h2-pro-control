@@ -6,6 +6,7 @@ mod config;
 mod i18n;
 mod icon;
 mod native;
+mod power;
 mod proto;
 mod volume;
 mod winpos;
@@ -31,7 +32,7 @@ const CARD: egui::Color32 = egui::Color32::from_rgb(24, 25, 30);
 const TEXT_DIM: egui::Color32 = egui::Color32::from_rgb(150, 152, 160);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(236, 238, 242);
 const WIDTH: f32 = 344.0;
-const HEIGHT: f32 = 640.0;
+const HEIGHT: f32 = 672.0;
 const MARGIN: i8 = 16;
 const TITLE: &str = "QCY Control";
 
@@ -61,6 +62,7 @@ struct App {
 fn show_at_saved(pos: &Position) {
     let saved = pos.lock().ok().and_then(|p| *p);
     let (x, y) = saved.unwrap_or_else(|| winpos::default_pos(WIDTH, HEIGHT));
+    let (x, y) = winpos::clamp_to_work_area(x, y, WIDTH, HEIGHT);
     native::show_at(TITLE, x, y);
 }
 
@@ -206,7 +208,7 @@ impl App {
         // la bandeja se pide un repintado y update() lee el estado actual.
         let ctx_wake = ctx.clone();
         ble::set_wake(move || {
-            if native::is_visible(TITLE) {
+            if native::visible_flag() {
                 ctx_wake.request_repaint();
             }
         });
@@ -232,6 +234,7 @@ impl App {
             .ok()
             .and_then(|c| c.window_x.zip(c.window_y));
         let pos: Position = Arc::new(Mutex::new(saved_pos));
+        power::spawn(config.clone(), shared.clone(), tx.clone());
         spawn_tray_thread(pos.clone(), tx.clone(), config.clone(), shared.clone(), ctx);
 
         App {
@@ -349,15 +352,28 @@ impl App {
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let close = ui.add(
-                    egui::Button::new(egui::RichText::new("✕").size(13.0).color(TEXT_DIM))
-                        .frame(false)
-                        .min_size(egui::vec2(20.0, 20.0)),
+                // Un solo boton: minimiza la ventana a la bandeja. El glifo se dibuja
+                // a mano (una linea) para no depender de fuentes con simbolos.
+                let (rect, minimize) =
+                    ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
+                let minimize = minimize.on_hover_text(i18n::tr().minimize_to_tray);
+                if minimize.hovered() {
+                    ui.painter()
+                        .rect_filled(rect, 8.0, egui::Color32::from_rgb(36, 37, 44));
+                }
+                let glyph = if minimize.hovered() { TEXT } else { TEXT_DIM };
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(
+                        egui::pos2(rect.center().x, rect.center().y + 1.0),
+                        egui::vec2(12.0, 2.0),
+                    ),
+                    1.0,
+                    glyph,
                 );
-                if close.clicked() {
+                if minimize.clicked() {
                     native::hide(TITLE);
                 }
-                ui.add_space(6.0);
+                ui.add_space(2.0);
                 let battery = snapshot
                     .battery
                     .map(|b| format!("{b}%"))
@@ -776,6 +792,24 @@ impl App {
                 let _ = config::set_startup(startup);
                 if let Ok(mut cfg) = self.config.lock() {
                     cfg.start_with_windows = startup;
+                }
+                self.save();
+            }
+            ui.add_space(2.0);
+            let mut shutdown_off = self
+                .config
+                .lock()
+                .map(|c| c.power_off_on_shutdown)
+                .unwrap_or(false);
+            if ui
+                .checkbox(
+                    &mut shutdown_off,
+                    egui::RichText::new(t.power_off_on_shutdown).size(12.0).color(TEXT),
+                )
+                .changed()
+            {
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.power_off_on_shutdown = shutdown_off;
                 }
                 self.save();
             }

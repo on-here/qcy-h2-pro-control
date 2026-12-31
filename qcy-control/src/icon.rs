@@ -16,7 +16,10 @@ const DIGITS: [[u8; 5]; 10] = [
 ];
 
 const SIZE: u32 = 32;
-const SCALE: u32 = 2;
+/// Escala de los digitos: 3x para 1-2 cifras (lo habitual) y 2x para "100",
+/// que necesita mas ancho para entrar en la bateria.
+const BIG_SCALE: u32 = 3;
+const SMALL_SCALE: u32 = 2;
 const WHITE: [u8; 4] = [242, 242, 246, 255];
 const ORANGE: [u8; 4] = [255, 165, 40, 255];
 const RED: [u8; 4] = [255, 84, 84, 255];
@@ -44,9 +47,10 @@ fn render(percent: Option<u8>) -> Vec<u8> {
 
     let text = percent.min(100).to_string();
     let digits: Vec<u8> = text.bytes().map(|b| b - b'0').collect();
-    let glyph_w = 3 * SCALE;
-    let glyph_h = 5 * SCALE;
-    let gap = SCALE;
+    let scale = if digits.len() >= 3 { SMALL_SCALE } else { BIG_SCALE };
+    let glyph_w = 3 * scale;
+    let glyph_h = 5 * scale;
+    let gap = scale;
     let total = digits.len() as u32 * glyph_w + (digits.len() as u32 - 1) * gap;
     let start_x = 15 - total / 2;
     let start_y = 16 - glyph_h / 2;
@@ -55,9 +59,9 @@ fn render(percent: Option<u8>) -> Vec<u8> {
         for (row, bits) in DIGITS[*digit as usize].iter().enumerate() {
             for col in 0..3u32 {
                 if bits & (0b100 >> col) != 0 {
-                    for dy in 0..SCALE {
-                        for dx in 0..SCALE {
-                            put(&mut rgba, origin_x + col * SCALE + dx, start_y + row as u32 * SCALE + dy, INK);
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            put(&mut rgba, origin_x + col * scale + dx, start_y + row as u32 * scale + dy, INK);
                         }
                     }
                 }
@@ -68,9 +72,11 @@ fn render(percent: Option<u8>) -> Vec<u8> {
 }
 
 /// Cuerpo de la bateria (horizontal) con su borne a la derecha, en un solo color.
+/// Ocupa 28x26 px del lienzo de 32, un poco mas grande que antes para que los
+/// digitos entren a escala 3x y se lean mejor en la bandeja.
 fn battery(rgba: &mut [u8], color: [u8; 4]) {
-    rounded_rect(rgba, 1, 5, 28, 22, 5, color);
-    rounded_rect(rgba, 28, 11, 4, 10, 2, color);
+    rounded_rect(rgba, 1, 3, 28, 26, 6, color);
+    rounded_rect(rgba, 28, 9, 4, 14, 2, color);
 }
 
 fn rounded_rect(rgba: &mut [u8], x: u32, y: u32, w: u32, h: u32, radius: u32, color: [u8; 4]) {

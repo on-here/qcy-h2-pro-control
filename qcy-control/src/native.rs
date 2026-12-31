@@ -1,5 +1,7 @@
 //! Mostrar, ocultar y mover la ventana con Win32, sin depender de egui.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, FindWindowW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic,
@@ -7,6 +9,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::HSTRING;
+
+/// Ultimo estado conocido de visibilidad. Lo mantienen hide()/show_at() para que
+/// el motor BLE y la bandeja puedan decidir si despiertan la UI sin llamar a
+/// FindWindowW desde otros hilos (y sin la carrera de consultar justo al ocultar).
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub fn visible_flag() -> bool {
+    VISIBLE.load(Ordering::Relaxed)
+}
 
 pub fn find(title: &str) -> Option<HWND> {
     unsafe {
@@ -23,6 +34,7 @@ pub fn is_visible(title: &str) -> bool {
 }
 
 pub fn hide(title: &str) {
+    VISIBLE.store(false, Ordering::Relaxed);
     if let Some(handle) = find(title) {
         unsafe {
             let _ = ShowWindow(handle, SW_HIDE);
@@ -54,5 +66,6 @@ pub fn show_at(title: &str, x: i32, y: i32) {
             let _ = BringWindowToTop(handle);
             let _ = SetForegroundWindow(handle);
         }
+        VISIBLE.store(true, Ordering::Relaxed);
     }
 }

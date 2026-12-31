@@ -29,7 +29,8 @@ La hice para mi propia necesidad con este modelo exacto. No reemplaza a la app o
 - **Volumen** con una barra que mueve el volumen de Windows.
 - **Balance**.
 - **Apagar** los auriculares desde la PC.
-- **Batería en la bandeja**: el ícono muestra el porcentaje y cambia de color (blanco, naranja, rojo) a medida que baja, y se actualiza aunque la ventana esté cerrada.
+- **Apagar al apagar la PC**: una casilla opcional manda apagar los auriculares automáticamente cuando Windows se apaga o reinicia (si están conectados en ese momento).
+- **Batería en la bandeja**: el ícono muestra el porcentaje con dígitos grandes y cambia de color (blanco, naranja, rojo) a medida que baja, y se actualiza aunque la ventana esté cerrada.
 - **Ventana chica oscura estilo celular** que no molesta; clic izquierdo en el ícono de bandeja la muestra u oculta, clic derecho abre el menú (siempre en inglés).
 - **Idioma**: la interfaz sigue el idioma de Windows por defecto, y podés elegir Español o English abajo de todo en la ventana.
 - **Arranca con Windows** y puede arrancar minimizada en la bandeja, sin ventana de consola.

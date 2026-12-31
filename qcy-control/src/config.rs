@@ -33,6 +33,8 @@ pub struct Config {
     pub volume: Feature<u8>,
     pub start_with_windows: bool,
     pub start_minimized: bool,
+    /// Apagar el auricular automaticamente cuando Windows se apaga o reinicia.
+    pub power_off_on_shutdown: bool,
     /// Idioma de la interfaz: ausente o "auto", "es" o "en".
     pub language: Option<String>,
     pub last_address: Option<String>,
@@ -53,6 +55,7 @@ impl Default for Config {
             volume: Feature::new(false, 60),
             start_with_windows: false,
             start_minimized: true,
+            power_off_on_shutdown: false,
             language: None,
             last_address: None,
             window_x: None,

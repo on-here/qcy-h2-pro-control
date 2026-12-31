@@ -29,7 +29,8 @@ It was made for my own need with this exact model. It is not a replacement for t
 - **Volume** slider that moves the Windows volume.
 - **Balance** control.
 - **Power off** the headphones from the PC.
-- **Battery in the tray**: the tray icon shows the battery percentage and changes color (white, orange, red) as it drops, and updates even when the window is closed.
+- **Power off on shutdown**: an optional checkbox powers the headphones off automatically when Windows shuts down or restarts (if they are connected at that moment).
+- **Battery in the tray**: the tray icon shows the battery percentage with larger digits and changes color (white, orange, red) as it drops, and updates even when the window is closed.
 - **Small dark phone-style window** that stays out of the way; left click on the tray icon shows or hides it, right click opens the menu (the tray menu is always in English).
 - **Spanish and English**: the interface follows the Windows language by default, and you can pick Spanish or English at the bottom of the window.
 - **Starts with Windows** and can start minimized to the tray, with no console window.
@@ -86,6 +87,8 @@ Connection and apply timings are written to `%APPDATA%\QCYControl\ble.log` (only
 | `qcy-control/src/i18n.rs` | Spanish/English texts and Windows language detection |
 | `qcy-control/src/icon.rs` | Battery tray icon and `--icon-preview` |
 | `qcy-control/src/native.rs`, `winpos.rs` | Win32 window helpers and default position |
+| `qcy-control/src/power.rs` | Hidden Win32 window that detects Windows shutdown/logoff |
+| `qcy-control/vendor/eframe` | `eframe` 0.31.1 with a local backport of the hidden-window CPU spin fix (emilk/egui#8398) |
 | `qcy-control/src/volume.rs` | Windows master volume via WASAPI |
 | `qcy-control/build.rs`, `icon.ico` | App icon and embedding via `rc.exe` |
 | `tools/make_icon.py` | Dependency-free generator for `icon.ico` |
